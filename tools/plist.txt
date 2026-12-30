@@ -1,0 +1,17 @@
+D:\Code\AnnoyingVillagers\图标\Heart_Full.png
+D:\Code\AnnoyingVillagers\图标\Heart_Half.png
+D:\Code\AnnoyingVillagers\图标\Food_Full.png
+D:\Code\AnnoyingVillagers\图标\Food_Half.png
+D:\Code\AnnoyingVillagers\图标\Air.png
+D:\Code\AnnoyingVillagers\图标\Air_Bursting.png
+D:\Code\AnnoyingVillagers\原版贴图-2151张\dirt.png
+D:\Code\AnnoyingVillagers\原版贴图-2151张\glass.png
+D:\Code\AnnoyingVillagers\原版贴图-2151张\oak_leaves.png
+D:\Code\AnnoyingVillagers\原版贴图-2151张\water_still.png
+D:\Code\AnnoyingVillagers\原版贴图-2151张\torch.png
+D:\Code\AnnoyingVillagers\原版贴图-2151张\grass_block_side.png
+D:\Code\AnnoyingVillagers\原版贴图-2151张\furnace_front_on.png
+D:\Code\AnnoyingVillagers\物品\apple.png
+D:\Code\AnnoyingVillagers\物品\diamond_pickaxe.png
+D:\Code\AnnoyingVillagers\物品\Beef.png
+D:\Code\AnnoyingVillagers\物品\Rotten_Flesh.png

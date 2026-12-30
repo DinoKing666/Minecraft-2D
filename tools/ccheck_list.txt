@@ -1,0 +1,7 @@
+D:\Code\AnnoyingVillagers\原版贴图-2151张\dirt.png
+D:\Code\AnnoyingVillagers\原版贴图-2151张\glass.png
+D:\Code\AnnoyingVillagers\原版贴图-2151张\oak_leaves.png
+D:\Code\AnnoyingVillagers\原版贴图-2151张\water_still.png
+D:\Code\AnnoyingVillagers\原版贴图-2151张\cactus_side.png
+D:\Code\AnnoyingVillagers\原版贴图-2151张\poppy.png
+D:\Code\AnnoyingVillagers\原版贴图-2151张\spawner.png
