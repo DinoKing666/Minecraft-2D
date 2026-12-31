@@ -175,6 +175,12 @@ BLOCKS = [
     ('snow.png', 'snow'), ('ice.png', 'ice'), ('cactus_side.png', 'cactus'),
     ('spawner.png', 'spawner'), ('poppy.png', 'flower_r'), ('dandelion.png', 'flower_y'),
     ('gravel.png', 'gravel'),
+    # ---- 下界 ----
+    ('netherrack.png', 'netherrack'), ('nether_bricks.png', 'nether_bricks'),
+    ('glowstone.png', 'glowstone'), ('soul_sand.png', 'soul_sand'), ('magma.png', 'magma'),
+    ('nether_quartz_ore.png', 'nether_quartz_ore'), ('nether_gold_ore.png', 'nether_gold_ore'),
+    ('obsidian.png', 'obsidian'), ('quartz_block_side.png', 'quartz_block'),
+    ('nether_portal.png', 'nether_portal'), ('nether_wart_stage2.png', 'nether_wart'),
 ]
 
 # 灰度遮罩图染色表：这些源图是 Bedrock 风格「灰度亮度图 + 透明通道」，本应由引擎染色。
@@ -193,6 +199,9 @@ ITEMS = [
     ('Stone_Pickaxe.png', 's_pick'), ('Stone_Axe.png', 's_axe'), ('Stone_Shovel.png', 's_shovel'), ('Stone_Sword.png', 's_sword'),
     ('Iron_Pickaxe.png', 'i_pick'), ('Iron_Axe.png', 'i_axe'), ('Iron_Shovel.png', 'i_shovel'), ('Iron_Sword.png', 'i_sword'),
     ('Diamond_Pickaxe.png', 'd_pick'), ('Diamond_Axe.png', 'd_axe'), ('Diamond_Shovel.png', 'd_shovel'), ('Diamond_Sword.png', 'd_sword'),
+    # ---- 下界物品 ----
+    ('Quartz.png', 'quartz'), ('Glowstone_Dust.png', 'glowstone_dust'),
+    ('Blaze_Rod.png', 'blaze_rod'), ('Ghast_Tear.png', 'ghast_tear'),
 ]
 ICONS = [
     ('Heart_Full.png', 'heart_full'), ('Heart_Half.png', 'heart_half'),

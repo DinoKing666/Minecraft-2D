@@ -25,6 +25,8 @@ int World::emitsLight(int id_, int meta_) {
     switch (id_) {
         case B_TORCH: return 14;
         case B_LAVA: return 13;
+        case B_GLOWSTONE: return 15;
+        case B_NETHER_PORTAL: return 10;
         case B_FURNACE: return (meta_ & 1) ? 13 : 0;
         default: return 0;
     }
@@ -50,6 +52,7 @@ static void placeVein(World& w, int cx, int cy, int count, int blockId, bool all
 
 void World::gen(uint32_t seed_) {
     seed = seed_;
+    netherMode = false;
     genRng = seed_ * 2654435761u + 1013904223u;
     if (!genRng) genRng = 88172645u;
 
@@ -207,6 +210,43 @@ void World::gen(uint32_t seed_) {
         }
     }
 
+    // ---- 7.5 废弃传送门（下界传送门遗迹：给玩家第一批黑曜石） ----
+    {
+        int rx = -1;
+        for (int t = 0; t < 240; t++) {
+            int x = WORLD_W / 2 - 140 + grndInt(this, 280);
+            if (x < 8 || x >= WORLD_W - 12) continue;
+            int sy = surfaceY(x);
+            if (sy < 40 || sy > 200) continue;
+            int b = get(x, sy);
+            if (b != B_GRASS && b != B_DIRT && b != B_SAND && b != B_SNOW) continue;
+            if (get(x, sy - 1) != B_AIR || get(x, sy - 2) != B_AIR) continue; // 别在水下
+            bool flat = true;
+            for (int dx = 0; dx < 5 && flat; dx++) {
+                int s2 = surfaceY(x + dx);
+                if (s2 < 0 || std::abs(s2 - sy) > 1) flat = false;
+            }
+            if (!flat) continue;
+            rx = x;
+            break;
+        }
+        if (rx >= 0) {
+            int sy = surfaceY(rx);
+            // 外框 4x5（rx..rx+3, sy-4..sy），内部 2x3 空气
+            for (int y = sy - 4; y <= sy; y++)
+                for (int xx = rx; xx <= rx + 3; xx++) {
+                    bool border = (xx == rx || xx == rx + 3 || y == sy - 4 || y == sy);
+                    setRaw(xx, y, border ? B_OBSIDIAN : B_AIR, 0);
+                }
+            // 随机破坏几块（已废弃）
+            int holes = 1 + grndInt(this, 2);
+            for (int i = 0; i < holes; i++) {
+                int hx = rx + grndInt(this, 4), hy = sy - 4 + grndInt(this, 5);
+                if (get(hx, hy) == B_OBSIDIAN) setRaw(hx, hy, B_AIR, 0);
+            }
+        }
+    }
+
     // ---- 8. 地牢（致敬 Dungeons2） ----
     for (int i = 0; i < 8; i++) {
         int dx0 = grndInt(this, WORLD_W - 80) + 40;
@@ -280,6 +320,137 @@ void World::gen(uint32_t seed_) {
 
     computeFullLight();
 }
+// ================= 下界生成 =================
+void World::genNether(uint32_t seed_) {
+    seed = seed_;
+    netherMode = true;
+    genRng = seed_ * 2654435761u + 2246822519u;
+    if (!genRng) genRng = 31415926u;
+
+    std::fill(id.begin(), id.end(), B_AIR);
+    std::fill(meta.begin(), meta.end(), 0);
+    chests.clear();
+
+    // ---- 1. 地面高度 + 基岩顶/底 ----
+    std::vector<int> ground(WORLD_W);
+    for (int x = 0; x < WORLD_W; x++) {
+        double base = 170 + (noise::fbm1(x * 0.0045 + 31.7, seed + 71, 4) - 0.5) * 64;
+        ground[x] = clampi((int)base, 132, 206);
+    }
+    for (int x = 0; x < WORLD_W; x++) {
+        int top = 2 + (int)(noise::hash01(x, 3, seed + 5) * 3);    // 顶盖 2..4
+        for (int y = 0; y <= top; y++) setRaw(x, y, B_BEDROCK, 0);
+        int bot = 249 - (int)(noise::hash01(x, 7, seed + 9) * 3);  // 底 246..249
+        for (int y = bot; y < WORLD_H; y++) setRaw(x, y, B_BEDROCK, 0);
+        for (int y = 1; y < WORLD_H - 1; y++) {
+            if (get(x, y) == B_BEDROCK) continue;
+            setRaw(x, y, y >= ground[x] ? B_NETHERRACK : B_AIR, 0);
+        }
+    }
+
+    // ---- 2. 洞穴掏空（越深越大） ----
+    for (int x = 2; x < WORLD_W - 2; x++) {
+        for (int y = ground[x] + 3; y < WORLD_H - 5; y++) {
+            if (get(x, y) != B_NETHERRACK) continue;
+            double n = noise::fbm(x * 0.045, y * 0.07, seed + 131, 3);
+            double n2 = noise::fbm(x * 0.016 + 91.3, y * 0.028 + 17.9, seed + 147, 2);
+            if (n > 0.60 && n2 > 0.40) setRaw(x, y, B_AIR, 0);
+        }
+    }
+    // 稀有大型空洞
+    for (int i = 0; i < 16; i++) {
+        int rx = grndInt(this, WORLD_W - 80) + 40;
+        int ry = grndInt(this, 62) + 168;
+        int r = grndInt(this, 6) + 5;
+        for (int dy = -r; dy <= r; dy++)
+            for (int dx = -r; dx <= r; dx++) {
+                int y = ry + dy, x = rx + dx;
+                if (x <= 1 || y <= 1 || x >= WORLD_W - 1 || y >= WORLD_H - 2) continue;
+                if (dx * dx + dy * dy * 2 > r * r) continue;
+                if (get(x, y) == B_BEDROCK) continue;
+                setRaw(x, y, B_AIR, 0);
+            }
+    }
+
+    // ---- 3. 岩浆潭（深处更多） ----
+    for (int x = 2; x < WORLD_W - 2; x++) {
+        for (int y = 198; y < WORLD_H - 4; y++) {
+            if (get(x, y) != B_AIR) continue;
+            int below = get(x, y + 1);
+            if (!g_blocks[below].solid || below == B_AIR) continue;
+            double p = noise::fbm(x * 0.04 + 707.7, y * 0.06 + 707.1, seed + 155, 2);
+            float th = (y > 232) ? 0.42f : 0.58f;   // 越深岩浆越多
+            if (p > th) setRaw(x, y, B_LAVA, 8);
+        }
+    }
+
+    // ---- 4. 荧石（挂在洞穴顶上） ----
+    for (int x = 2; x < WORLD_W - 2; x++) {
+        for (int y = 3; y < WORLD_H - 5; y++) {
+            if (get(x, y) != B_AIR) continue;
+            if (get(x, y - 1) != B_NETHERRACK) continue;
+            double p = noise::fbm(x * 0.06 + 401.3, y * 0.06 + 401.9, seed + 163, 2);
+            if (p > 0.64) setRaw(x, y, B_GLOWSTONE, 0);
+        }
+    }
+
+    // ---- 5. 灵魂沙谷（深处洞穴地板）+ 下界疣 ----
+    for (int x = 2; x < WORLD_W - 2; x++) {
+        for (int y = 188; y < WORLD_H - 5; y++) {
+            if (get(x, y) != B_NETHERRACK) continue;
+            if (get(x, y - 1) != B_AIR) continue;   // 只处理暴露的洞穴地板
+            double p = noise::fbm(x * 0.05 + 901.7, y * 0.05 + 901.3, seed + 171, 2);
+            if (p > 0.62) {
+                setRaw(x, y, B_SOUL_SAND, 0);
+                if (get(x, y + 1) == B_NETHERRACK && grndInt(this, 2)) setRaw(x, y + 1, B_SOUL_SAND, 0);
+            }
+        }
+    }
+    for (int x = 2; x < WORLD_W - 2; x++)
+        for (int y = 185; y < WORLD_H - 5; y++)
+            if (get(x, y) == B_SOUL_SAND && get(x, y - 1) == B_AIR && grndInt(this, 100) < 7)
+                setRaw(x, y - 1, B_NETHER_WART, 0);
+
+    // ---- 6. 矿脉 ----
+    auto vein = [&](int cx, int cy, int count, int blockId) {
+        int x = cx, y = cy;
+        for (int i = 0; i < count; i++) {
+            if (x >= 0 && y >= 0 && x < WORLD_W && y < WORLD_H && get(x, y) == B_NETHERRACK)
+                setRaw(x, y, blockId, 0);
+            switch (grndInt(this, 4)) {
+                case 0: x++; break;
+                case 1: x--; break;
+                case 2: y++; break;
+                default: y--; break;
+            }
+        }
+    };
+    for (int i = 0; i < 150; i++)
+        vein(grndInt(this, WORLD_W), 138 + grndInt(this, 104), 4 + grndInt(this, 8), B_NETHER_QUARTZ_ORE);
+    for (int i = 0; i < 45; i++)
+        vein(grndInt(this, WORLD_W), 186 + grndInt(this, 58), 3 + grndInt(this, 5), B_NETHER_GOLD_ORE);
+    // 深处黑曜石（备用资源）
+    for (int i = 0; i < 10; i++)
+        vein(grndInt(this, WORLD_W), 200 + grndInt(this, 44), 2 + grndInt(this, 3), B_OBSIDIAN);
+
+    // ---- 7. 出生点 ----
+    spawnX = WORLD_W / 2;
+    spawnY = 160;
+    for (int tries = 0; tries < 800; tries++) {
+        int x = WORLD_W / 2 + (tries % 2 ? 1 : -1) * (tries / 2);
+        if (x < 6 || x >= WORLD_W - 6) continue;
+        int sy = ground[x];
+        if (get(x, sy) != B_NETHERRACK && get(x, sy) != B_SOUL_SAND) continue;
+        if (get(x, sy - 1) != B_AIR || get(x, sy - 2) != B_AIR || get(x, sy - 3) != B_AIR) continue;
+        bool nearLava = false;
+        for (int dy = -2; dy <= 2 && !nearLava; dy++)
+            for (int dx = -3; dx <= 3 && !nearLava; dx++)
+                if (get(x + dx, sy + dy) == B_LAVA) nearLava = true;
+        if (!nearLava) { spawnX = x; spawnY = sy; break; }
+    }
+
+    computeFullLight();
+}
 
 int World::surfaceY(int x) const {
     if (x < 0 || x >= WORLD_W) return -1;
@@ -326,7 +497,10 @@ int World::topOpaqueAt(int x) {
     if (topDirty[x]) {
         int y = 0;
         for (; y < WORLD_H; y++) {
-            if (g_blocks[get(x, y)].opaque) break;
+            int b = get(x, y);
+            // 树干不算"地表"：树干列的地面之上始终视为露天，
+            // 否则树下的洞/挖掉树后的空气会被判为室内而涂成土壁色
+            if (g_blocks[b].opaque && b != B_LOG) break;
         }
         topOpaque[x] = y;
         topDirty[x] = false;
@@ -343,30 +517,38 @@ void World::computeFullLight() {
     std::vector<int> q;
     q.reserve((size_t)WORLD_W * WORLD_H / 2);
 
-    // 天空光种子
-    for (int x = 0; x < WORLD_W; x++) {
-        int t = topOpaqueAt(x);
-        for (int y = 0; y < t && y < WORLD_H; y++) {
-            size_t idx = (size_t)y * WORLD_W + x;
-            skyL[idx] = 15;
-            q.push_back((int)idx);
+    if (netherMode) {
+        // 下界：无天空光，全域恒定环境光
+        for (int y = 0; y < WORLD_H; y++)
+            for (int x = 0; x < WORLD_W; x++)
+                if (!g_blocks[get(x, y)].opaque)
+                    skyL[(size_t)y * WORLD_W + x] = (uint8_t)NETHER_AMBIENT;
+    } else {
+        // 天空光种子
+        for (int x = 0; x < WORLD_W; x++) {
+            int t = topOpaqueAt(x);
+            for (int y = 0; y < t && y < WORLD_H; y++) {
+                size_t idx = (size_t)y * WORLD_W + x;
+                skyL[idx] = 15;
+                q.push_back((int)idx);
+            }
         }
-    }
-    // BFS 天空光
-    for (size_t head = 0; head < q.size(); head++) {
-        int idx = q[head];
-        int x = idx % WORLD_W, y = idx / WORLD_W;
-        int L = skyL[idx];
-        if (L <= 1) continue;
-        for (int d = 0; d < 4; d++) {
-            int nx = x + (d == 0 ? 1 : d == 1 ? -1 : 0);
-            int ny = y + (d == 2 ? 1 : d == 3 ? -1 : 0);
-            if (nx < 0 || ny < 0 || nx >= WORLD_W || ny >= WORLD_H) continue;
-            if (g_blocks[get(nx, ny)].opaque) continue;
-            size_t nidx = (size_t)ny * WORLD_W + nx;
-            if (skyL[nidx] < L - 1) {
-                skyL[nidx] = (uint8_t)(L - 1);
-                q.push_back((int)nidx);
+        // BFS 天空光
+        for (size_t head = 0; head < q.size(); head++) {
+            int idx = q[head];
+            int x = idx % WORLD_W, y = idx / WORLD_W;
+            int L = skyL[idx];
+            if (L <= 1) continue;
+            for (int d = 0; d < 4; d++) {
+                int nx = x + (d == 0 ? 1 : d == 1 ? -1 : 0);
+                int ny = y + (d == 2 ? 1 : d == 3 ? -1 : 0);
+                if (nx < 0 || ny < 0 || nx >= WORLD_W || ny >= WORLD_H) continue;
+                if (g_blocks[get(nx, ny)].opaque) continue;
+                size_t nidx = (size_t)ny * WORLD_W + nx;
+                if (skyL[nidx] < L - 1) {
+                    skyL[nidx] = (uint8_t)(L - 1);
+                    q.push_back((int)nidx);
+                }
             }
         }
     }
@@ -420,14 +602,22 @@ void World::recomputeLight(int cx, int cy, int r) {
 
     auto inRegion = [&](int x, int y) { return x >= x0 && x <= x1 && y >= y0 && y <= y1; };
 
-    // 天空光种子
-    for (int x = x0; x <= x1; x++) {
-        int t = topOpaqueAt(x);
-        for (int y = y0; y <= std::min(y1, t - 1); y++) {
-            if (y < 0) continue;
-            size_t idx = (size_t)y * WORLD_W + x;
-            skyL[idx] = 15;
-            q.push_back((int)idx);
+    if (netherMode) {
+        // 下界：区域内非实心格一律环境光
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++)
+                if (!g_blocks[get(x, y)].opaque)
+                    skyL[(size_t)y * WORLD_W + x] = (uint8_t)NETHER_AMBIENT;
+    } else {
+        // 天空光种子
+        for (int x = x0; x <= x1; x++) {
+            int t = topOpaqueAt(x);
+            for (int y = y0; y <= std::min(y1, t - 1); y++) {
+                if (y < 0) continue;
+                size_t idx = (size_t)y * WORLD_W + x;
+                skyL[idx] = 15;
+                q.push_back((int)idx);
+            }
         }
     }
     // 边界种子（区域外的光流入）
@@ -441,7 +631,7 @@ void World::recomputeLight(int cx, int cy, int r) {
                     if (inRegion(nx, ny)) continue;
                     if (nx < 0 || ny < 0 || nx >= WORLD_W || ny >= WORLD_H) continue;
                     size_t oidx = (size_t)ny * WORLD_W + nx;
-                    if (skyL[oidx] > 1 && !g_blocks[get(nx, ny)].opaque) {
+                    if (!netherMode && skyL[oidx] > 1 && !g_blocks[get(nx, ny)].opaque) {
                         int v = skyL[oidx] - 1;
                         if (v > skyL[idx]) { skyL[idx] = (uint8_t)v; q.push_back((int)idx); }
                     }
@@ -533,15 +723,15 @@ static void flowFluid(World& w, int x, int y, bool isWater) {
     int L = w.getMeta(x, y);
     if (L <= 0) L = 8;
 
-    // 与另一种流体接触 -> 石头
+    // 与另一种流体接触 -> 黑曜石（致敬 MC：水浇岩浆）
     for (int d = 0; d < 4; d++) {
         int nx = x + (d == 0 ? 1 : d == 1 ? -1 : 0);
         int ny = y + (d == 2 ? 1 : d == 3 ? -1 : 0);
         if (w.get(nx, ny) == other) {
             if (isWater) {
-                w.setBlock(nx, ny, B_STONE, 0);
+                w.setBlock(nx, ny, B_OBSIDIAN, 0);
             } else {
-                w.setBlock(x, y, B_STONE, 0);
+                w.setBlock(x, y, B_OBSIDIAN, 0);
                 return;
             }
         }
@@ -616,7 +806,7 @@ void World::explode(float cx, float cy, float radius,
     for (int y = y0; y <= y1; y++)
         for (int x = x0; x <= x1; x++) {
             int cur = get(x, y);
-            if (cur == B_AIR || cur == B_BEDROCK) continue;
+            if (cur == B_AIR || cur == B_BEDROCK || cur == B_NETHER_PORTAL) continue;
             float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
             float d = std::sqrt(dx * dx + dy * dy);
             if (d > radius) continue;

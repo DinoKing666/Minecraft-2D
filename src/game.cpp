@@ -17,7 +17,7 @@ static const float REACH = 4.5f;
 static const int MAX_HOSTILE = 14, MAX_PASSIVE = 10, MAX_MOBS = 40;
 static const int MAX_DROPS = 220, MAX_PARTS = 700, MAX_TNTS = 40, MAX_FALLING = 80;
 
-static const int SAVE_VERSION = 1;
+static const int SAVE_VERSION = 2;   // v2：加入下界维度数据（v1 仍可读，下界即时生成）
 static const int SAVE_SLOTS = 6; // 0-4 手动，5 自动
 
 // ================= 工具 =================
@@ -173,6 +173,7 @@ bool GameState::saveToSlot(int slot) {
     sw.u32((uint32_t)furnaces.size());
     for (const auto& fr : furnaces) {
         sw.i32(fr.x); sw.i32(fr.y);
+        sw.i32(fr.dim);
         const Slot* ss[3] = {&fr.in, &fr.fuel, &fr.out};
         for (const Slot* s : ss) { sw.i32(s->itemId); sw.i32(s->count); sw.i32(s->dur); }
         sw.f32(fr.burnLeft); sw.f32(fr.burnTotal); sw.f32(fr.cook);
@@ -187,6 +188,34 @@ bool GameState::saveToSlot(int slot) {
     // 刷怪笼
     sw.u32((uint32_t)spawners.size());
     for (int k : spawners) sw.u32((uint32_t)k);
+    // ---- 下界维度（v2） ----
+    sw.u32((uint32_t)dimension);
+    sw.i32(owPortalX); sw.i32(owPortalY); sw.i32(nePortalX); sw.i32(nePortalY);
+    sw.u32((uint32_t)nether.chests.size());
+    for (const auto& kv : nether.chests) {
+        sw.u32(kv.first);
+        sw.u32((uint32_t)kv.second.size());
+        for (const auto& s : kv.second) { sw.i32(s.itemId); sw.i32(s.count); sw.i32(s.dur); }
+    }
+    // 下界 RLE
+    {
+        std::vector<std::pair<uint32_t, std::pair<uint8_t, uint8_t>>> runs;
+        size_t n = (size_t)WORLD_W * WORLD_H;
+        size_t i = 0;
+        while (i < n) {
+            uint8_t idv = nether.id[i], mv = nether.meta[i];
+            uint32_t len = 1;
+            while (i + len < n && nether.id[i + len] == idv && nether.meta[i + len] == mv && len < 0xFFFFFF) len++;
+            runs.push_back({len, {idv, mv}});
+            i += len;
+        }
+        sw.u32((uint32_t)runs.size());
+        for (const auto& r : runs) {
+            sw.u32(r.first);
+            sw.u8(r.second.first);
+            sw.u8(r.second.second);
+        }
+    }
     // 世界 RLE
     {
         std::vector<std::pair<uint32_t, std::pair<uint8_t, uint8_t>>> runs;
@@ -239,7 +268,7 @@ bool GameState::loadFromSlot(int slot) {
     auto ri = [&]() -> int32_t { return (int32_t)r32(); };
 
     uint32_t ver = r32();
-    if (ver != SAVE_VERSION) { loadError = "存档版本不兼容"; return false; }
+    if (ver != 1 && ver != SAVE_VERSION) { loadError = "存档版本不兼容"; return false; }
     seed = r32();
     dayTime = rf(); gameTimeSec = rf();
     dayCount = ri();
@@ -255,6 +284,7 @@ bool GameState::loadFromSlot(int slot) {
     for (uint32_t i = 0; i < nf; i++) {
         FurnaceRec fr;
         fr.x = ri(); fr.y = ri();
+        if (ver >= 2) fr.dim = ri();
         Slot* ss[3] = {&fr.in, &fr.fuel, &fr.out};
         for (Slot* s : ss) { s->itemId = ri(); s->count = ri(); s->dur = ri(); if (s->count <= 0) s->clear(); }
         fr.burnLeft = rf(); fr.burnTotal = rf(); fr.cook = rf();
@@ -276,6 +306,41 @@ bool GameState::loadFromSlot(int slot) {
     spawners.clear();
     uint32_t nsp = r32();
     for (uint32_t i = 0; i < nsp; i++) spawners.push_back((int)r32());
+
+    // ---- 下界维度（v2） ----
+    if (ver >= 2) {
+        dimension = (int)r32();
+        owPortalX = ri(); owPortalY = ri(); nePortalX = ri(); nePortalY = ri();
+        nether.chests.clear();
+        uint32_t nch = r32();
+        for (uint32_t i = 0; i < nch; i++) {
+            uint32_t key = r32();
+            uint32_t cnt = r32();
+            std::vector<Slot>& cs = nether.chests[key];
+            for (uint32_t k = 0; k < cnt; k++) {
+                Slot s; s.itemId = ri(); s.count = ri(); s.dur = ri();
+                if (s.count > 0) cs.push_back(s);
+            }
+        }
+        uint32_t nruns = r32();
+        std::fill(nether.id.begin(), nether.id.end(), B_AIR);
+        std::fill(nether.meta.begin(), nether.meta.end(), 0);
+        size_t ni = 0;
+        for (uint32_t i = 0; i < nruns && ni < nether.id.size(); i++) {
+            uint32_t len = r32();
+            uint8_t idv = r8(), mv = r8();
+            for (uint32_t k = 0; k < len && ni < nether.id.size(); k++, ni++) {
+                nether.id[ni] = idv;
+                nether.meta[ni] = mv;
+            }
+        }
+        nether.netherMode = true;
+        nether.computeFullLight();
+    } else {
+        // 老存档（v1）：没有下界数据，用同一颗种子现生成
+        dimension = 0;
+        nether.genNether(seed);
+    }
 
     // 世界 RLE
     uint32_t nruns = r32();
@@ -314,19 +379,39 @@ bool GameState::loadFromSlot(int slot) {
 }
 
 void GameState::rebuildEntityLists() {
-    furnaces.clear();
-    spawners.clear();
-    for (int y = 0; y < WORLD_H; y++)
-        for (int x = 0; x < WORLD_W; x++) {
-            int b = world.get(x, y);
-            if (b == B_FURNACE) furnaces.push_back({x, y, Slot(), Slot(), Slot(), 0, 0, 0});
-            else if (b == B_SPAWNER) spawners.push_back(y * WORLD_W + x);
-        }
+    // 熔炉：保留已有记录（含内容物），只补缺失、剔除失效；两个维度都扫描
+    std::vector<FurnaceRec> kept;
+    for (auto& fr : furnaces) {
+        World& w = fr.dim == 0 ? world : nether;
+        if (w.get(fr.x, fr.y) == B_FURNACE) kept.push_back(fr);
+    }
+    std::vector<int> sp;
+    for (int dim = 0; dim <= 1; dim++) {
+        World& w = dim == 0 ? world : nether;
+        for (int y = 0; y < WORLD_H; y++)
+            for (int x = 0; x < WORLD_W; x++) {
+                int b = w.get(x, y);
+                if (b == B_FURNACE) {
+                    bool found = false;
+                    for (const auto& fr : kept)
+                        if (fr.dim == dim && fr.x == x && fr.y == y) { found = true; break; }
+                    if (!found) kept.push_back({x, y, dim, Slot(), Slot(), Slot(), 0, 0, 0});
+                } else if (b == B_SPAWNER) {
+                    sp.push_back((y * WORLD_W + x) | (dim << 31));
+                }
+            }
+    }
+    furnaces = std::move(kept);
+    spawners = std::move(sp);
 }
 
 void GameState::newWorld(uint32_t s) {
     seed = s;
     world.gen(s);
+    nether.genNether(s ^ 0x51EdC0D7u);
+    dimension = 0;
+    owPortalX = owPortalY = nePortalX = nePortalY = -1;
+    portalCd = 0;
     inv.assign(INV_SIZE, Slot());
     // 新玩家初始物品：给点火把用的煤炭+木棍？给基础包：木镐? 参考 TNT.cpp 给了初始物品。
     // 这里给：火把x8、苹果x3，帮助新手。
@@ -337,7 +422,9 @@ void GameState::newWorld(uint32_t s) {
     for (auto& sl : craftGrid) sl.clear();
     craftOutItem = 0;
     drops.clear(); mobs.clear(); tnts.clear(); fallings.clear(); particles.clear();
+    fireballs.clear();
     furnaces.clear(); spawners.clear(); world.chests.clear();
+    nether.chests.clear();
     rebuildEntityLists();
     player = Player();
     player.creative = false;
@@ -428,6 +515,7 @@ void GameState::spawnDrop(int id, int count, float x, float y, float vx, float v
 
 // ================= 光照/时间 =================
 float GameState::daylight() const {
+    if (dimension != 0) return 1.0f;   // 下界没有昼夜
     float t = dayTime;
     if (t < 0.05f) return lerp(0.15f, 1.0f, t / 0.05f);
     if (t < 0.45f) return 1.0f;
@@ -440,8 +528,8 @@ int GameState::lightAt(float wx, float wy) const {
     int x = (int)std::floorf(wx), y = (int)std::floorf(wy);
     if (x < 0 || y < 0 || x >= WORLD_W || y >= WORLD_H) return 0;
     float df = daylight();
-    int sky = (int)(world.skyAt(x, y) * df);
-    int blk = world.blkAt(x, y);
+    int sky = (int)(curW().skyAt(x, y) * df);
+    int blk = curW().blkAt(x, y);
     return std::max(sky, blk);
 }
 
@@ -499,21 +587,21 @@ void GameState::damageMob(int idx, int dmg, float knockX, float knockY) {
 }
 
 void GameState::breakBlock(int x, int y, bool byPlayer, bool byExplosion) {
-    int b = world.get(x, y);
+    int b = curW().get(x, y);
     if (!isBreakable(b)) return;
 
     // 特殊容器内容处理
     if (b == B_CHEST) {
         uint32_t key = (uint32_t)(y * WORLD_W + x);
-        auto it = world.chests.find(key);
-        if (it != world.chests.end()) {
+        auto it = curW().chests.find(key);
+        if (it != curW().chests.end()) {
             for (const auto& s : it->second)
                 if (!s.empty()) spawnDrop(s.itemId, s.count, x + 0.5f, y + 0.3f, randf(-1.5f, 1.5f), -2.5f, 0.3f, s.dur);
-            world.chests.erase(it);
+            curW().chests.erase(it);
         }
     } else if (b == B_FURNACE) {
         for (int i = 0; i < (int)furnaces.size(); i++) {
-            if (furnaces[i].x == x && furnaces[i].y == y) {
+            if (furnaces[i].x == x && furnaces[i].y == y && furnaces[i].dim == dimension) {
                 FurnaceRec& fr = furnaces[i];
                 const Slot* ss[3] = {&fr.in, &fr.fuel, &fr.out};
                 for (const Slot* s : ss)
@@ -524,12 +612,12 @@ void GameState::breakBlock(int x, int y, bool byPlayer, bool byExplosion) {
         }
         if (openFurnace >= (int)furnaces.size()) openFurnace = -1;
     } else if (b == B_SPAWNER) {
-        int key = y * WORLD_W + x;
+        int key = (y * WORLD_W + x) | (dimension << 31);
         for (auto it = spawners.begin(); it != spawners.end(); ++it)
             if (*it == key) { spawners.erase(it); break; }
     }
 
-    world.setBlock(x, y, B_AIR, 0);
+    curW().setBlock(x, y, B_AIR, 0);
 
     // 掉落
     bool canDrop = true;
@@ -574,17 +662,17 @@ void GameState::breakBlock(int x, int y, bool byPlayer, bool byExplosion) {
 
     // 上方重力方块连锁
     for (int yy = y - 1; yy >= 0; yy--) {
-        int ab = world.get(x, yy);
+        int ab = curW().get(x, yy);
         if (!g_blocks[ab].gravity) break;
         if ((int)fallings.size() < MAX_FALLING) {
-            world.setRaw(x, yy, B_AIR, 0);
+            curW().setRaw(x, yy, B_AIR, 0);
             fallings.push_back({ab, (float)x, (float)yy, 0, true});
         } else break;
     }
 }
 
 bool GameState::placeBlock(int x, int y, int blockId) {
-    int cur = world.get(x, y);
+    int cur = curW().get(x, y);
     if (cur != B_AIR && !g_blocks[cur].fluid) return false;
     // 不能放在实体身上
     if (cellOverlapsAABB(x, y, player.x, player.y, PLAYER_W / 2 + 0.05f, PLAYER_H)) return false;
@@ -598,21 +686,21 @@ bool GameState::placeBlock(int x, int y, int blockId) {
     for (int d = 0; d < 4 && !attached; d++) {
         int nx = x + (d == 0 ? 1 : d == 1 ? -1 : 0);
         int ny = y + (d == 2 ? 1 : d == 3 ? -1 : 0);
-        if (g_blocks[world.get(nx, ny)].solid) attached = true;
+        if (g_blocks[curW().get(nx, ny)].solid) attached = true;
     }
-    if (!attached && !g_blocks[world.get(x, y + 1)].solid) return false;
+    if (!attached && !g_blocks[curW().get(x, y + 1)].solid) return false;
     // 植物需要下方实心
-    if (g_blocks[blockId].plant && !g_blocks[world.get(x, y + 1)].solid) return false;
+    if (g_blocks[blockId].plant && !g_blocks[curW().get(x, y + 1)].solid) return false;
 
-    world.setBlock(x, y, blockId, 0);
+    curW().setBlock(x, y, blockId, 0);
 
-    if (blockId == B_FURNACE) furnaces.push_back({x, y, Slot(), Slot(), Slot(), 0, 0, 0});
-    else if (blockId == B_SPAWNER) spawners.push_back(y * WORLD_W + x);
-    else if (blockId == B_CHEST) world.chests[(uint32_t)(y * WORLD_W + x)] = {};
+    if (blockId == B_FURNACE) furnaces.push_back({x, y, dimension, Slot(), Slot(), Slot(), 0, 0, 0});
+    else if (blockId == B_SPAWNER) spawners.push_back((y * WORLD_W + x) | (dimension << 31));
+    else if (blockId == B_CHEST) curW().chests[(uint32_t)(y * WORLD_W + x)] = {};
 
     // 重力方块立即下落
-    if (g_blocks[blockId].gravity && !g_blocks[world.get(x, y + 1)].solid) {
-        world.setRaw(x, y, B_AIR, 0);
+    if (g_blocks[blockId].gravity && !g_blocks[curW().get(x, y + 1)].solid) {
+        curW().setRaw(x, y, B_AIR, 0);
         if ((int)fallings.size() < MAX_FALLING)
             fallings.push_back({blockId, (float)x, (float)y, 0, true});
     }
@@ -621,26 +709,26 @@ bool GameState::placeBlock(int x, int y, int blockId) {
 }
 
 void GameState::igniteTntBlock(int x, int y) {
-    if (world.get(x, y) != B_TNT) return;
-    world.setBlock(x, y, B_AIR, 0);
+    if (curW().get(x, y) != B_TNT) return;
+    curW().setBlock(x, y, B_AIR, 0);
     if ((int)tnts.size() < MAX_TNTS)
         tnts.push_back({(float)x + 0.5f, (float)(y + 1), 0, 0, 1.5f, false, true});
     sfx("fuse");
 }
 
 void GameState::explodeAt(float cx, float cy, float radius) {
-    world.explode(cx, cy, radius, [&](int x, int y, int oldId) {
+    curW().explode(cx, cy, radius, [&](int x, int y, int oldId) {
         if (oldId == B_CHEST) {
             uint32_t key = (uint32_t)(y * WORLD_W + x);
-            auto it = world.chests.find(key);
-            if (it != world.chests.end()) {
+            auto it = curW().chests.find(key);
+            if (it != curW().chests.end()) {
                 for (const auto& s : it->second)
                     if (!s.empty()) spawnDrop(s.itemId, s.count, x + 0.5f, y + 0.3f, randf(-2, 2), randf(-4, -1), 0.3f, s.dur);
-                world.chests.erase(it);
+                curW().chests.erase(it);
             }
         } else if (oldId == B_FURNACE) {
             for (int i = 0; i < (int)furnaces.size(); i++) {
-                if (furnaces[i].x == x && furnaces[i].y == y) {
+                if (furnaces[i].x == x && furnaces[i].y == y && furnaces[i].dim == dimension) {
                     FurnaceRec& fr = furnaces[i];
                     const Slot* ss[3] = {&fr.in, &fr.fuel, &fr.out};
                     for (const Slot* s : ss)
@@ -650,7 +738,7 @@ void GameState::explodeAt(float cx, float cy, float radius) {
                 }
             }
         } else if (oldId == B_SPAWNER) {
-            int key = y * WORLD_W + x;
+            int key = (y * WORLD_W + x) | (dimension << 31);
             for (auto it = spawners.begin(); it != spawners.end(); ++it)
                 if (*it == key) { spawners.erase(it); break; }
         }
@@ -688,7 +776,7 @@ void GameState::explodeAt(float cx, float cy, float radius) {
     int y0 = clampi((int)cy - r, 0, WORLD_H - 1), y1 = clampi((int)cy + r, 0, WORLD_H - 1);
     for (int y = y0; y <= y1; y++)
         for (int x = x0; x <= x1; x++)
-            if (world.get(x, y) == B_TNT) igniteTntBlock(x, y);
+            if (curW().get(x, y) == B_TNT) igniteTntBlock(x, y);
     for (auto& t : tnts) {
         if (!t.active) continue;
         float d = distf(t.x, t.y - 0.5f, cx, cy);
@@ -753,14 +841,14 @@ void GameState::useItemOnTarget() {
     float d2block = distf(pcx, pcy, bcx, bcy);
     if (d2block > REACH + 0.6f) return;
 
-    int b = world.get(bx, by);
+    int b = curW().get(bx, by);
     int held = heldItem();
 
     // 1. 打开容器 UI
     if (b == B_CRAFT) { openPanel(Panel::CRAFT3); sfx("click"); return; }
     if (b == B_FURNACE) {
         for (int i = 0; i < (int)furnaces.size(); i++)
-            if (furnaces[i].x == bx && furnaces[i].y == by) { openFurnace = i; openPanel(Panel::FURNACE); sfx("click"); return; }
+            if (furnaces[i].x == bx && furnaces[i].y == by && furnaces[i].dim == dimension) { openFurnace = i; openPanel(Panel::FURNACE); sfx("click"); return; }
         return;
     }
     if (b == B_CHEST) {
@@ -769,6 +857,8 @@ void GameState::useItemOnTarget() {
         sfx("click");
         return;
     }
+    // 1.5 传送门：右键直接穿越
+    if (b == B_NETHER_PORTAL) { travelPortal(); return; }
 
     // 2. 村民互动
     for (auto& m : mobs) {
@@ -803,6 +893,18 @@ void GameState::useItemOnTarget() {
             if (s.dur > 0) {
                 s.dur--;
                 if (s.dur <= 0) { s.clear(); sfx("tool_break"); }
+            }
+            return;
+        }
+        if (b == B_OBSIDIAN) {
+            if (ignitePortalAt(bx, by)) {
+                Slot& s = inv[selectedSlot];
+                if (s.dur > 0) {
+                    s.dur--;
+                    if (s.dur <= 0) { s.clear(); sfx("tool_break"); }
+                }
+            } else {
+                showMessage("需要一个完整的黑曜石门框（内空 2x3 以上）");
             }
             return;
         }
@@ -896,8 +998,8 @@ void GameState::trySlotClick(Container c, int index, bool right) {
             }
             case Container::CHEST_SLOT: {
                 if (chestKey < 0) return nullptr;
-                auto it = world.chests.find((uint32_t)chestKey);
-                if (it == world.chests.end()) return nullptr;
+                auto it = curW().chests.find((uint32_t)chestKey);
+                if (it == curW().chests.end()) return nullptr;
                 std::vector<Slot>& v = it->second;
                 // 压缩到 27 格显示
                 while ((int)v.size() < 27) v.push_back(Slot());
@@ -992,17 +1094,25 @@ static bool spawnHostileAt(GameState& g, Mob& m) {
         if (x < 2 || x >= WORLD_W - 2) continue;
         int y = (int)std::floorf(g.player.y + (randf() * 40.0f - 24.0f));
         if (y < 2 || y >= WORLD_H - 3) continue;
-        if (g.world.get(x, y) != B_AIR || g.world.get(x, y - 1) != B_AIR) continue;
-        if (!g_blocks[g.world.get(x, y + 1)].solid) continue;
-        int below = g.world.get(x, y + 1);
+        if (g.curW().get(x, y) != B_AIR || g.curW().get(x, y - 1) != B_AIR) continue;
+        if (!g_blocks[g.curW().get(x, y + 1)].solid) continue;
+        int below = g.curW().get(x, y + 1);
         if (g_blocks[below].fluid) continue;
         if (g.lightAt(x + 0.5f, y + 0.5f) >= 7) continue;
-        m.type = MT_ZOMBIE;
-        float r = randf();
-        if (r < 0.45f) m.type = MT_ZOMBIE;
-        else if (r < 0.70f) m.type = MT_CREEPER;
-        else if (r < 0.90f) m.type = MT_SPIDER;
-        else m.type = MT_SLIME_BIG;
+        if (g.dimension == 1) {
+            // 下界怪物池
+            float r = randf();
+            if (r < 0.38f) m.type = MT_BLAZE;
+            else if (r < 0.74f) m.type = MT_MAGMA_CUBE;
+            else m.type = MT_GHAST;
+        } else {
+            m.type = MT_ZOMBIE;
+            float r = randf();
+            if (r < 0.45f) m.type = MT_ZOMBIE;
+            else if (r < 0.70f) m.type = MT_CREEPER;
+            else if (r < 0.90f) m.type = MT_SPIDER;
+            else m.type = MT_SLIME_BIG;
+        }
         const MobDef& def = g_mobs[m.type];
         m.x = x + 0.5f;
         m.y = y + 1.0f; // 脚部
@@ -1021,10 +1131,10 @@ static void trySpawnPassive(GameState& g) {
         float d = 24.0f + randf() * 40.0f;
         int x = (int)std::floorf(g.player.x + std::cos(ang) * d);
         if (x < 2 || x >= WORLD_W - 2) continue;
-        int sy = g.world.surfaceY(x);
+        int sy = g.curW().surfaceY(x);
         if (sy < 1) continue;
-        if (g.world.get(x, sy) != B_GRASS) continue;
-        if (g.world.get(x, sy - 1) != B_AIR || g.world.get(x, sy - 2) != B_AIR) continue;
+        if (g.curW().get(x, sy) != B_GRASS) continue;
+        if (g.curW().get(x, sy - 1) != B_AIR || g.curW().get(x, sy - 2) != B_AIR) continue;
         if (g.daylight() < 0.5f) continue;
         Mob m;
         float r = randf();
@@ -1053,6 +1163,7 @@ void GameState::tick(float dt) {
     }
 
     gameTimeSec += dt;
+    portalCd = std::max(0.0f, portalCd - dt);
     float prevDay = dayTime;
     dayTime += dt / (DAY_LENGTH_MS / 1000.0f);
     if (dayTime >= 1.0f) {
@@ -1064,11 +1175,11 @@ void GameState::tick(float dt) {
     (void)prevDay;
 
     // 世界流体 + 随机刻
-    world.updateFluids(6000);
+    curW().updateFluids(6000);
     randomTickT += dt;
     if (randomTickT >= 1.5f) {
         randomTickT = 0;
-        world.randomTick();
+        curW().randomTick();
     }
 
     updatePlayer(dt);
@@ -1080,6 +1191,10 @@ void GameState::tick(float dt) {
     updateFurnaces(dt);
     updateSpawners(dt);
     updateMobSpawning(dt);
+    updateFireballs(dt);
+    fireballs.erase(std::remove_if(fireballs.begin(), fireballs.end(),
+                                   [](const Fireball& f) { return !f.active; }),
+                    fireballs.end());
 
     // 震动/消息
     shakeT = std::max(0.0f, shakeT - dt * 2.2f);
@@ -1115,11 +1230,11 @@ void GameState::updatePlayer(float dt) {
     int feetCell = (int)std::floorf(p.y - 0.1f);
     int headCell = (int)std::floorf(p.y - PLAYER_H + 0.3f);
     int bodyCell = (int)std::floorf(p.y - 0.9f);
-    p.inWater = world.get((int)std::floorf(p.x), feetCell) == B_WATER ||
-                world.get((int)std::floorf(p.x), bodyCell) == B_WATER;
-    p.headInWater = world.get((int)std::floorf(p.x), headCell) == B_WATER;
-    p.inLava = world.get((int)std::floorf(p.x), bodyCell) == B_LAVA ||
-               world.get((int)std::floorf(p.x), feetCell) == B_LAVA;
+    p.inWater = curW().get((int)std::floorf(p.x), feetCell) == B_WATER ||
+                curW().get((int)std::floorf(p.x), bodyCell) == B_WATER;
+    p.headInWater = curW().get((int)std::floorf(p.x), headCell) == B_WATER;
+    p.inLava = curW().get((int)std::floorf(p.x), bodyCell) == B_LAVA ||
+               curW().get((int)std::floorf(p.x), feetCell) == B_LAVA;
 
     // 水平移动
     bool uiOpen = panel != Panel::NONE;
@@ -1128,6 +1243,9 @@ void GameState::updatePlayer(float dt) {
     if (keySneak) speed *= 0.4f;
     if (p.inWater || p.inLava) speed *= 0.45f;
     if (p.flying) speed *= 1.8f;
+    // 灵魂沙减速
+    if (p.onGround && curW().get((int)std::floorf(p.x), (int)std::floorf(p.y + 0.001f)) == B_SOUL_SAND)
+        speed *= 0.45f;
     float target = 0;
     if (!uiOpen) {
         if (keyLeft) target -= speed;
@@ -1172,7 +1290,7 @@ void GameState::updatePlayer(float dt) {
     }
 
     bool hitX = false;
-    moveEntity(world, p.x, p.y, p.vx, p.vy, PLAYER_W / 2, PLAYER_H, dt, p.onGround, hitX);
+    moveEntity(curW(), p.x, p.y, p.vx, p.vy, PLAYER_W / 2, PLAYER_H, dt, p.onGround, hitX);
 
     // 落地
     if (p.onGround) {
@@ -1194,15 +1312,31 @@ void GameState::updatePlayer(float dt) {
     }
     if (p.y < 0) { p.y = 0; p.vy = 0; }
 
+    // 传送门穿越检测（玩家碰到传送门方块）
+    if (portalCd <= 0.0f && panel == Panel::NONE && screen == Screen::PLAY) {
+        int px0 = (int)std::floorf(p.x - PLAYER_W / 2), px1 = (int)std::floorf(p.x + PLAYER_W / 2 - 0.001f);
+        int py0 = (int)std::floorf(p.y - PLAYER_H), py1 = (int)std::floorf(p.y - 0.001f);
+        bool inPortal = false;
+        for (int yy = py0; yy <= py1 && !inPortal; yy++)
+            for (int xx = px0; xx <= px1 && !inPortal; xx++)
+                if (curW().get(xx, yy) == B_NETHER_PORTAL) inPortal = true;
+        if (inPortal) travelPortal();
+    }
+
     // 环境伤害
     if (p.inLava) {
         if (p.cactusCd <= 0) { damagePlayer(3, "岩浆烫死了"); p.cactusCd = 0.8f; }
         spawnParticles(p.x, p.y - 0.5f, 2, rgb(255, 140, 30), 2);
     }
+    // 岩浆块烫脚
+    if (p.onGround && curW().get((int)std::floorf(p.x), (int)std::floorf(p.y + 0.001f)) == B_MAGMA) {
+        if (p.cactusCd <= 0) { damagePlayer(1, "被岩浆块烫死了"); p.cactusCd = 0.5f; }
+        spawnParticles(p.x, p.y - 0.2f, 2, rgb(255, 140, 30), 2);
+    }
     // 仙人掌
     for (int dx = -1; dx <= 1; dx++)
         for (int dy = -1; dy <= 1; dy++) {
-            if (world.get((int)std::floorf(p.x) + dx, (int)std::floorf(p.y - 0.9f) + dy) == B_CACTUS) {
+            if (curW().get((int)std::floorf(p.x) + dx, (int)std::floorf(p.y - 0.9f) + dy) == B_CACTUS) {
                 if (p.cactusCd <= 0) { damagePlayer(1, "被仙人掌扎死了"); p.cactusCd = 0.6f; }
             }
         }
@@ -1292,8 +1426,8 @@ void GameState::updatePlayer(float dt) {
             }
         }
 
-        if (!attacked && inReach && mouseLeft && isBreakable(world.get(bx, by))) {
-            int b = world.get(bx, by);
+        if (!attacked && inReach && mouseLeft && isBreakable(curW().get(bx, by))) {
+            int b = curW().get(bx, by);
             if (p.creative) {
                 if (mouseLPressed) {
                     breakBlock(bx, by, true);
@@ -1338,13 +1472,15 @@ void GameState::updateMobs(float dt) {
         const MobDef& def = g_mobs[m.type];
         m.hurtFlash = std::max(0.0f, m.hurtFlash - dt);
         m.attackCd = std::max(0.0f, m.attackCd - dt);
+        m.shootCd = std::max(0.0f, m.shootCd - dt);
         m.aiTimer -= dt;
 
         float dx = player.x - m.x;
         float dy = (player.y - 0.9f) - (m.y - def.height * 0.5f);
         float d = std::sqrt(dx * dx + dy * dy);
 
-        bool inWaterM = world.get((int)std::floorf(m.x), (int)std::floorf(m.y - 0.4f)) == B_WATER;
+        bool inWaterM = curW().get((int)std::floorf(m.x), (int)std::floorf(m.y - 0.4f)) == B_WATER;
+        bool flyingMob = (m.type == MT_BLAZE || m.type == MT_GHAST);
 
         if (def.hostile) {
             bool chase = d < 18.0f;
@@ -1368,8 +1504,8 @@ void GameState::updateMobs(float dt) {
                         m.fuse = -1;
                         m.vx = dir * def.speed * (inWaterM ? 0.5f : 1.0f);
                     }
-                } else if (m.type == MT_SLIME_BIG || m.type == MT_SLIME_SMALL) {
-                    // 史莱姆跳跃
+                } else if (m.type == MT_SLIME_BIG || m.type == MT_SLIME_SMALL || m.type == MT_MAGMA_CUBE) {
+                    // 史莱姆/岩浆怪跳跃
                     m.hopTimer -= dt;
                     if (m.onGround && m.hopTimer <= 0) {
                         m.vy = -7.5f;
@@ -1378,12 +1514,27 @@ void GameState::updateMobs(float dt) {
                     } else if (m.onGround) {
                         m.vx *= 0.85f;
                     }
+                } else if (flyingMob) {
+                    // 烈焰人/恶魂：飞向玩家并悬停，发射火球
+                    float wantY = (player.y - 1.2f) - (m.type == MT_GHAST ? 3.5f : 0.8f);
+                    float dyv = wantY - (m.y - def.height * 0.5f);
+                    m.vy = clampf(dyv * 1.8f + std::sin(gameTimeSec * 1.9f + m.x * 0.7f) * 0.9f, -3.2f, 3.2f);
+                    if (d > 3.4f) m.vx = dir * def.speed;
+                    else if (d < 1.8f) m.vx = -dir * def.speed * 0.7f;
+                    else m.vx *= 0.85f;
+                    m.faceDir = dir;
+                    if (d < (m.type == MT_GHAST ? 22.0f : 14.0f)) {
+                        if (m.shootCd <= 0) {
+                            m.shootCd = (m.type == MT_GHAST) ? (3.2f + randf() * 2.2f) : (1.9f + randf() * 1.1f);
+                            spawnFireballFrom(m);
+                        }
+                    }
                 } else {
                     m.vx = dir * def.speed * (inWaterM ? 0.5f : 1.0f);
                     // 遇到墙跳：预判前方一格脚下有墙
                     int fx = (int)std::floorf(m.x + dir * (def.width / 2 + 0.2f));
                     int fy = (int)std::floorf(m.y - 0.5f);
-                    if (m.onGround && g_blocks[world.get(fx, fy)].solid)
+                    if (m.onGround && g_blocks[curW().get(fx, fy)].solid)
                         m.vy = -8.6f;
                 }
                 // 接触攻击
@@ -1401,17 +1552,19 @@ void GameState::updateMobs(float dt) {
                     m.aiTimer = 1.5f + randf() * 2.5f;
                 }
                 m.vx = m.wanderDir * def.speed * 0.5f;
-                if (m.vx != 0 && m.onGround) {
+                if (flyingMob) {
+                    m.vy = std::sin(gameTimeSec * 1.3f + m.x * 1.1f) * 0.9f;
+                } else if (m.vx != 0 && m.onGround) {
                     int fx = (int)std::floorf(m.x + (m.vx > 0 ? 1 : -1) * (def.width / 2 + 0.2f));
                     int fy = (int)std::floorf(m.y - 0.5f);
-                    if (g_blocks[world.get(fx, fy)].solid) m.vy = -8.0f;
+                    if (g_blocks[curW().get(fx, fy)].solid) m.vy = -8.0f;
                 }
             }
 
             // 僵尸白天燃烧
             if (def.burnsInDay && dayF > 0.55f) {
                 int hx = (int)std::floorf(m.x), hy = (int)std::floorf(m.y - def.height + 0.3f);
-                if (world.skyExposed(hx, hy) && world.skyAt(hx, hy) >= 13) {
+                if (curW().skyExposed(hx, hy) && curW().skyAt(hx, hy) >= 13) {
                     m.burnTimer += dt;
                     if (chance(dt * 10.0f)) spawnParticles(m.x, m.y - def.height * 0.6f, 1, rgb(255, 150, 40), 1.5f);
                     if (m.burnTimer >= 1.0f) {
@@ -1438,7 +1591,7 @@ void GameState::updateMobs(float dt) {
                 // 避免走进水里/悬崖
                 int fx = (int)std::floorf(m.x + (m.vx > 0 ? 1 : -1) * (def.width / 2 + 0.3f));
                 int belowY = (int)std::floorf(m.y + 0.5f);
-                int cur = world.get(fx, belowY);
+                int cur = curW().get(fx, belowY);
                 if (!g_blocks[cur].solid || cur == B_WATER || cur == B_LAVA) {
                     m.wanderDir = -m.wanderDir;
                     m.vx = 0;
@@ -1448,20 +1601,20 @@ void GameState::updateMobs(float dt) {
 
         // 物理
         float g = inWaterM ? 8.0f : GRAVITY;
-        m.vy += g * dt;
-        if (inWaterM) {
+        if (!flyingMob) m.vy += g * dt;   // 飞行生物不受重力
+        if (inWaterM && !flyingMob) {
             m.vy = clampf(m.vy, -3.0f, 2.5f);
             if (chance(dt * 2.0f) && m.type == MT_VILLAGER) { }
         }
         m.vy = clampf(m.vy, -30.0f, 30.0f);
         bool hitX = false;
-        moveEntity(world, m.x, m.y, m.vx, m.vy, def.width / 2, def.height, dt, m.onGround, hitX);
+        moveEntity(curW(), m.x, m.y, m.vx, m.vy, def.width / 2, def.height, dt, m.onGround, hitX);
         (void)hitX;
 
         // 掉出世界
         if (m.y > WORLD_H + 8) { m.active = false; continue; }
         // 岩浆
-        if (world.get((int)std::floorf(m.x), (int)std::floorf(m.y - 0.5f)) == B_LAVA) {
+        if (curW().get((int)std::floorf(m.x), (int)std::floorf(m.y - 0.5f)) == B_LAVA) {
             m.health -= 6 * dt * 10.0f;
             if (chance(dt * 8.0f)) spawnParticles(m.x, m.y - 0.5f, 1, rgb(255, 140, 30), 1.5f);
             if (m.health <= 0) { m.active = false; continue; }
@@ -1480,7 +1633,7 @@ void GameState::updateTnts(float dt) {
         t.vy += GRAVITY * dt;
         t.vy = clampf(t.vy, -30, 30);
         bool onG = false, hitX = false;
-        moveEntity(world, t.x, t.y, t.vx, t.vy, 0.45f, 0.9f, dt, onG, hitX);
+        moveEntity(curW(), t.x, t.y, t.vx, t.vy, 0.45f, 0.9f, dt, onG, hitX);
         t.onGround = onG;
         t.vx *= 0.9f;
         if (chance(dt * 12.0f)) spawnParticles(t.x, t.y - 0.9f, 1, rgb(200, 200, 200), 1.0f);
@@ -1499,20 +1652,20 @@ void GameState::updateFallings(float dt) {
         float ny = f.y + f.vy * dt;
         int cx = (int)std::floorf(f.x);
         int row = (int)std::floorf(ny);
-        int below = world.get(cx, row + 1);
+        int below = curW().get(cx, row + 1);
         if (g_blocks[below].solid || g_blocks[below].fluid) {
             // 落地
-            if (world.get(cx, row) == B_AIR || g_blocks[world.get(cx, row)].fluid) {
-                world.setBlock(cx, row, f.blockId, 0);
+            if (curW().get(cx, row) == B_AIR || g_blocks[curW().get(cx, row)].fluid) {
+                curW().setBlock(cx, row, f.blockId, 0);
             } else {
                 spawnDrop(f.blockId, 1, cx + 0.5f, row + 0.5f, 0, -1);
             }
             f.active = false;
             sfx("place");
             // 上方连锁
-            if (g_blocks[world.get(cx, row - 1)].gravity && (int)fallings.size() < MAX_FALLING) {
-                int ab = world.get(cx, row - 1);
-                world.setRaw(cx, row - 1, B_AIR, 0);
+            if (g_blocks[curW().get(cx, row - 1)].gravity && (int)fallings.size() < MAX_FALLING) {
+                int ab = curW().get(cx, row - 1);
+                curW().setRaw(cx, row - 1, B_AIR, 0);
                 fallings.push_back({ab, (float)cx, (float)(row - 1), 0, true});
             }
         } else {
@@ -1527,13 +1680,13 @@ void GameState::updateDrops(float dt) {
         if (!d.active) continue;
         d.age += dt;
         // 物理
-        bool inW = world.get((int)std::floorf(d.x), (int)std::floorf(d.y)) == B_WATER;
+        bool inW = curW().get((int)std::floorf(d.x), (int)std::floorf(d.y)) == B_WATER;
         d.vy += (inW ? 6.0f : 22.0f) * dt;
         if (inW) d.vy = std::min(d.vy, 2.0f);
         d.vy = std::min(d.vy, 24.0f);
         float ny = d.y + d.vy * dt;
         int cx = (int)std::floorf(d.x);
-        if (g_blocks[world.get(cx, (int)std::floorf(ny + 0.3f))].solid) {
+        if (g_blocks[curW().get(cx, (int)std::floorf(ny + 0.3f))].solid) {
             d.vy = 0;
         } else {
             d.y = ny;
@@ -1584,7 +1737,7 @@ void GameState::updateParticles(float dt) {
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         // 简单碰撞：碰到实心就消失
-        if (g_blocks[world.get((int)std::floorf(p.x), (int)std::floorf(p.y))].solid) {
+        if (g_blocks[curW().get((int)std::floorf(p.x), (int)std::floorf(p.y))].solid) {
             p.vy = 0; p.vx *= 0.5f;
         }
     }
@@ -1592,10 +1745,12 @@ void GameState::updateParticles(float dt) {
 
 void GameState::updateFurnaces(float dt) {
     for (auto& fr : furnaces) {
+        if (fr.dim != dimension) continue;   // 只更新当前维度的熔炉
+        World& fw = fr.dim == 0 ? world : nether;
         int outId = smeltOutput(fr.in.itemId);
         bool smeltable = fr.in.itemId > 0 && outId > 0 &&
                          (fr.out.empty() || (fr.out.itemId == outId && fr.out.count < 64));
-        bool wasLit = (world.getMeta(fr.x, fr.y) & 1) != 0;
+        bool wasLit = (fw.getMeta(fr.x, fr.y) & 1) != 0;
         if (fr.burnLeft <= 0 && smeltable && fuelBurnTime(fr.fuel.itemId) > 0) {
             fr.burnTotal = fr.burnLeft = (float)fuelBurnTime(fr.fuel.itemId);
             fr.fuel.count--;
@@ -1624,7 +1779,7 @@ void GameState::updateFurnaces(float dt) {
         }
         bool nowLit = fr.burnLeft > 0;
         if (nowLit != wasLit) {
-            world.setBlock(fr.x, fr.y, B_FURNACE, nowLit ? 1 : 0);
+            fw.setBlock(fr.x, fr.y, B_FURNACE, nowLit ? 1 : 0);
         }
     }
 }
@@ -1633,9 +1788,12 @@ void GameState::updateSpawners(float dt) {
     spawnerT += dt;
     if (spawnerT < 2.0f) return;
     spawnerT = 0;
-    for (int key : spawners) {
+    for (int k : spawners) {
+        int dim = (k >> 31) & 1;
+        if (dim != dimension) continue;   // 只激活当前维度的刷怪笼
+        int key = k & 0x7fffffff;
         int x = key % WORLD_W, y = key / WORLD_W;
-        if (world.get(x, y) != B_SPAWNER) continue;
+        if (curW().get(x, y) != B_SPAWNER) continue;
         float d = distf(x + 0.5f, y + 0.5f, player.x, player.y);
         if (d > 18.0f) continue;
         if (lightAt(x + 0.5f, y + 0.5f) >= 10) continue;
@@ -1649,10 +1807,11 @@ void GameState::updateSpawners(float dt) {
         for (int tries = 0; tries < 12; tries++) {
             int sx = x + randInt(-5, 5), sy = y + randInt(-4, 4);
             if (sx < 1 || sy < 1 || sx >= WORLD_W - 1 || sy >= WORLD_H - 2) continue;
-            if (world.get(sx, sy) != B_AIR || world.get(sx, sy - 1) != B_AIR) continue;
-            if (!g_blocks[world.get(sx, sy + 1)].solid) continue;
+            if (curW().get(sx, sy) != B_AIR || curW().get(sx, sy - 1) != B_AIR) continue;
+            if (!g_blocks[curW().get(sx, sy + 1)].solid) continue;
             Mob m;
-            m.type = chance(0.7f) ? MT_ZOMBIE : MT_SPIDER;
+            m.type = (dimension == 1) ? (chance(0.5f) ? MT_BLAZE : MT_MAGMA_CUBE)
+                                      : (chance(0.7f) ? MT_ZOMBIE : MT_SPIDER);
             const MobDef& def = g_mobs[m.type];
             m.x = sx + 0.5f;
             m.y = sy + 1.0f;
@@ -1678,7 +1837,8 @@ void GameState::updateMobSpawning(float dt) {
 
     if (spawnT >= 1.6f) {
         spawnT = 0;
-        if (hostile < MAX_HOSTILE && (int)mobs.size() < MAX_MOBS && chance(0.65f)) {
+        int cap = (dimension == 1) ? 10 : MAX_HOSTILE;   // 下界刷怪上限低一些
+        if (hostile < cap && (int)mobs.size() < MAX_MOBS && chance(0.65f)) {
             // 只在夜晚或玩家地下时刷敌对怪物？MC 任何黑暗处都刷。保持黑暗即可。
             Mob m;
             if (spawnHostileAt(*this, m)) mobs.push_back(m);
@@ -1686,7 +1846,7 @@ void GameState::updateMobSpawning(float dt) {
     }
     if (passiveSpawnT >= 3.0f) {
         passiveSpawnT = 0;
-        if (passive < MAX_PASSIVE && daylight() > 0.5f && chance(0.5f))
+        if (dimension == 0 && passive < MAX_PASSIVE && daylight() > 0.5f && chance(0.5f))
             trySpawnPassive(*this);
     }
 }
@@ -1696,6 +1856,8 @@ void GameState::respawn() {
     player.hunger = player.maxHunger;
     player.breath = player.maxBreath;
     player.vx = player.vy = 0;
+    dimension = 0;          // 重生回主世界
+    fireballs.clear();
     player.x = (float)world.spawnX + 0.5f;
     player.y = (float)world.spawnY;
     player.hurtFlash = 0;
@@ -1708,4 +1870,221 @@ void GameState::respawn() {
             m.active = false;
     }
     showMessage("重生了");
+}
+
+// ================= 传送门 =================
+// 点燃：以点击的黑曜石为框的一部分，找完整门框并点燃
+bool GameState::ignitePortalAt(int x, int y) {
+    World& w = curW();
+    if (w.get(x, y) != B_OBSIDIAN) return false;
+    for (int iw = 2; iw <= 4; iw++)
+        for (int ih = 3; ih <= 5; ih++)
+            for (int cx = x - iw; cx <= x + 1; cx++)
+                for (int cy = y - ih; cy <= y + 1; cy++) {
+                    // 内部区域 [cx, cx+iw) x [cy, cy+ih)，外框 [cx-1, cx+iw] x [cy-1, cy+ih]
+                    int x0 = cx - 1, y0 = cy - 1, x1 = cx + iw, y1 = cy + ih;
+                    if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+                    if (x != x0 && x != x1 && y != y0 && y != y1) continue; // 点击的必须在框上
+                    bool ok = true;
+                    for (int xx = x0; xx <= x1 && ok; xx++)
+                        for (int yy = y0; yy <= y1 && ok; yy++) {
+                            bool border = (xx == x0 || xx == x1 || yy == y0 || yy == y1);
+                            if (border) { if (w.get(xx, yy) != B_OBSIDIAN) ok = false; }
+                            else if (w.get(xx, yy) != B_AIR) ok = false;
+                        }
+                    if (!ok) continue;
+                    // 点燃！内部填传送门；两侧门柱在门高内打开成门洞——
+                    // 2D 侧视下封闭的黑曜石柱会像树一样挡住玩家走入，必须开口
+                    for (int yy = cy; yy < cy + ih; yy++)
+                        for (int xx = cx; xx < cx + iw; xx++)
+                            w.setBlock(xx, yy, B_NETHER_PORTAL, 0);
+                    for (int yy = cy; yy < cy + ih; yy++) {
+                        w.setBlock(cx - 1, yy, B_NETHER_PORTAL, 0);
+                        w.setBlock(cx + iw, yy, B_NETHER_PORTAL, 0);
+                    }
+                    int midX = cx + iw / 2, botY = cy + ih - 1;
+                    if (dimension == 0) { owPortalX = midX; owPortalY = botY; }
+                    else { nePortalX = midX; nePortalY = botY; }
+                    sfx("fuse");
+                    spawnParticles(midX + 0.5f, (float)(cy + ih / 2) + 0.5f, 30, rgb(160, 70, 220), 4.0f);
+                    addShake(0.15f);
+                    showMessage(dimension == 0 ? "下界传送门已激活！走进去穿越" : "主世界传送门已激活！");
+                    return true;
+                }
+    return false;
+}
+
+// 在下界 nearX 附近找安全地面建回程传送门
+void GameState::buildNetherPortal(int nearX) {
+    World& nw = nether;
+    for (int t = 0; t < 600; t++) {
+        int x = nearX + (t % 2 ? 1 : -1) * (t / 2);
+        if (x < 6 || x >= WORLD_W - 10) continue;
+        int sy = -1;
+        for (int y = 60; y < WORLD_H - 6; y++) {
+            if (g_blocks[nw.get(x, y)].solid) { sy = y; break; }
+        }
+        if (sy < 60) continue;
+        int b = nw.get(x, sy);
+        if (b != B_NETHERRACK && b != B_SOUL_SAND && b != B_NETHER_BRICKS) continue;
+        // 地面上方要空 6 行（门框 5 高 + 余量），附近不能是岩浆
+        bool ok = true;
+        for (int dx = 0; dx < 4 && ok; dx++) {
+            if (!g_blocks[nw.get(x + dx, sy)].solid) ok = false;
+            for (int dy = 1; dy <= 6 && ok; dy++)
+                if (nw.get(x + dx, sy - dy) != B_AIR) ok = false;
+        }
+        for (int dy = -1; dy <= 2 && ok; dy++)
+            for (int dx = -2; dx <= 5 && ok; dx++)
+                if (nw.get(x + dx, sy + dy) == B_LAVA) ok = false;
+        if (!ok) continue;
+        // 建框：外 4x5，内 2x3
+        for (int y = sy - 4; y <= sy; y++)
+            for (int xx = x; xx <= x + 3; xx++) {
+                bool border = (xx == x || xx == x + 3 || y == sy - 4 || y == sy);
+                nw.setBlock(xx, y, border ? B_OBSIDIAN : B_AIR, 0);
+            }
+        for (int y = sy - 3; y <= sy - 1; y++)
+            for (int xx = x + 1; xx <= x + 2; xx++)
+                nw.setBlock(xx, y, B_NETHER_PORTAL, 0);
+        // 两侧门柱同样开门洞，玩家可直接走入回程门
+        for (int y = sy - 3; y <= sy - 1; y++) {
+            nw.setBlock(x, y, B_NETHER_PORTAL, 0);
+            nw.setBlock(x + 3, y, B_NETHER_PORTAL, 0);
+        }
+        nePortalX = x + 1;
+        nePortalY = sy - 1;
+        return;
+    }
+    nePortalX = -1;
+    nePortalY = -1;
+}
+
+// 把玩家放到传送门旁边（避免站在门里被反复传送）
+void GameState::placePlayerNearPortal(int px, int py) {
+    World& w = curW();
+    const int offs[6] = {2, -2, 3, -3, 4, -4};
+    for (int i = 0; i < 6; i++) {
+        int cx = px + offs[i];
+        if (cx < 2 || cx >= WORLD_W - 2) continue;
+        for (int y = py - 2; y <= py + 8; y++) {
+            int b = w.get(cx, y);
+            if (!g_blocks[b].solid || g_blocks[b].fluid) continue;
+            if (w.get(cx, y - 1) != B_AIR || w.get(cx, y - 2) != B_AIR) continue;
+            if (w.get(cx, y - 1) == B_LAVA || w.get(cx, y - 2) == B_LAVA) continue;
+            player.x = (float)cx + 0.5f;
+            player.y = (float)y;
+            player.vx = player.vy = 0;
+            player.onGround = true;
+            player.wasFalling = false;
+            return;
+        }
+    }
+    // 兜底：回到本维度出生点
+    if (dimension == 1) { player.x = (float)nether.spawnX + 0.5f; player.y = (float)nether.spawnY; }
+    else { player.x = (float)world.spawnX + 0.5f; player.y = (float)world.spawnY; }
+    player.vx = player.vy = 0;
+}
+
+void GameState::travelPortal() {
+    if (portalCd > 0 || screen != Screen::PLAY) return;
+    int target = 1 - dimension;
+
+    int destX = -1, destY = -1;
+    if (target == 1) {
+        // 去下界：确认下界有门，没有就现建一个
+        if (nePortalX >= 0 && nether.get(nePortalX, nePortalY) == B_NETHER_PORTAL) {
+            destX = nePortalX; destY = nePortalY;
+        } else {
+            buildNetherPortal(nether.spawnX);
+            destX = nePortalX; destY = nePortalY;
+        }
+        if (destX < 0) {
+            // 建不出门：直接送到下界出生点
+            dimension = 1;
+            drops.clear(); mobs.clear(); tnts.clear(); fallings.clear(); fireballs.clear(); particles.clear();
+            player.x = (float)nether.spawnX + 0.5f;
+            player.y = (float)nether.spawnY;
+            player.vx = player.vy = 0;
+            panel = Panel::NONE;
+            portalCd = 2.0f;
+            sfx("fuse");
+            spawnParticles(player.x, player.y - 0.9f, 24, rgb(160, 70, 220), 4);
+            showMessage("进入了下界！小心烈焰人和恶魂");
+            return;
+        }
+    } else {
+        // 回主世界：门没了就送回出生点
+        if (owPortalX >= 0 && world.get(owPortalX, owPortalY) == B_NETHER_PORTAL) {
+            destX = owPortalX; destY = owPortalY;
+        } else {
+            dimension = 0;
+            drops.clear(); mobs.clear(); tnts.clear(); fallings.clear(); fireballs.clear(); particles.clear();
+            player.x = (float)world.spawnX + 0.5f;
+            player.y = (float)world.spawnY;
+            player.vx = player.vy = 0;
+            panel = Panel::NONE;
+            portalCd = 2.0f;
+            sfx("fuse");
+            showMessage("传送门不见了，把你送回了主世界出生点");
+            return;
+        }
+    }
+
+    // 穿越！
+    dimension = target;
+    drops.clear(); mobs.clear(); tnts.clear(); fallings.clear(); fireballs.clear(); particles.clear();
+    panel = Panel::NONE;
+    openFurnace = -1;
+    chestKey = -1;
+    p_mineX = -1; p_mineY = -1; p_mineProgress = 0;
+    placePlayerNearPortal(destX, destY);
+    portalCd = 1.6f;
+    sfx("fuse");
+    spawnParticles(player.x, player.y - 0.9f, 26, rgb(160, 70, 220), 4.5f);
+    addShake(0.2f);
+    showMessage(target == 1 ? "进入了下界！小心烈焰人和恶魂" : "回到了主世界");
+}
+
+// ================= 火焰弹 =================
+void GameState::spawnFireballFrom(Mob& m) {
+    if ((int)fireballs.size() >= 60) return;
+    const MobDef& def = g_mobs[m.type];
+    float sx = m.x, sy = m.y - def.height * 0.5f;
+    float tx = player.x - sx, ty = (player.y - 0.9f) - sy;
+    float len = std::sqrt(tx * tx + ty * ty);
+    if (len < 0.2f) return;
+    bool ghast = (m.type == MT_GHAST);
+    float sp = ghast ? 5.0f : 9.5f;
+    fireballs.push_back({sx, sy, tx / len * sp, ty / len * sp, ghast ? 6 : 5, ghast ? 1 : 0, 0, true});
+    sfx(ghast ? "hiss" : "fuse");
+}
+
+void GameState::updateFireballs(float dt) {
+    for (auto& fb : fireballs) {
+        if (!fb.active) continue;
+        fb.age += dt;
+        if (fb.age > 8.0f) { fb.active = false; continue; }
+        fb.x += fb.vx * dt;
+        fb.y += fb.vy * dt;
+        if (fb.x < 0 || fb.x >= WORLD_W || fb.y < 0 || fb.y >= WORLD_H) { fb.active = false; continue; }
+        // 撞实心方块
+        if (g_blocks[curW().get((int)std::floorf(fb.x), (int)std::floorf(fb.y))].solid) {
+            fb.active = false;
+            spawnParticles(fb.x, fb.y, 10, rgb(255, 150, 40), 3.5f);
+            continue;
+        }
+        // 撞玩家
+        float r = 0.45f + fb.size * 0.15f;
+        if (std::fabs(fb.x - player.x) < r + PLAYER_W / 2 &&
+            fb.y > player.y - PLAYER_H - 0.2f && fb.y < player.y + 0.3f) {
+            fb.active = false;
+            damagePlayer(fb.damage, fb.size ? "被恶魂火球烧死了" : "被烈焰人火球烧死了");
+            spawnParticles(fb.x, fb.y, 12, rgb(255, 150, 40), 4.0f);
+            addShake(0.15f);
+            continue;
+        }
+        // 拖尾
+        if (chance(dt * 18.0f)) spawnParticles(fb.x, fb.y, 1, rgb(255, 170, 60), 0.6f);
+    }
 }

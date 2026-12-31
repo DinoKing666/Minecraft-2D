@@ -54,6 +54,16 @@ struct Mob {
     float hopTimer = 0;       // 史莱姆
     float giftCd = 0;         // 村民礼物冷却（天）
     float burnTimer = 0;
+    float shootCd = 0;        // 烈焰人/恶魂 发射火药冷却
+    bool active = true;
+};
+
+// 火焰弹（烈焰人/恶魂发射）
+struct Fireball {
+    float x = 0, y = 0, vx = 0, vy = 0;
+    int damage = 5;
+    int size = 0;             // 0=烈焰人（小而快） 1=恶魂（大而慢）
+    float age = 0;
     bool active = true;
 };
 
@@ -80,6 +90,7 @@ struct Particle {
 
 struct FurnaceRec {
     int x = 0, y = 0;
+    int dim = 0;              // 所在维度：0 主世界 1 下界
     Slot in, fuel, out;
     float burnLeft = 0, burnTotal = 0, cook = 0;
 };
@@ -87,9 +98,15 @@ struct FurnaceRec {
 class GameState {
 public:
     World world;
+    World nether;             // 下界维度
+    int dimension = 0;        // 0=主世界 1=下界
     Player player;
     Screen screen = Screen::MENU;
     Panel panel = Panel::NONE;
+
+    // 当前维度世界
+    inline World& curW() { return dimension == 0 ? world : nether; }
+    inline const World& curW() const { return dimension == 0 ? world : nether; }
 
     // ---------- 背包 ----------
     std::vector<Slot> inv;           // 36 格（0-8 快捷栏）
@@ -111,6 +128,12 @@ public:
     std::vector<TntEnt> tnts;
     std::vector<FallingBlock> fallings;
     std::vector<Particle> particles;
+    std::vector<Fireball> fireballs;
+
+    // ---------- 传送门 ----------
+    int owPortalX = -1, owPortalY = -1;   // 主世界传送门（内部中点 x、底行 y）
+    int nePortalX = -1, nePortalY = -1;   // 下界传送门
+    float portalCd = 0;                   // 穿越冷却（防止抖动回弹）
 
     // ---------- 世界状态 ----------
     float dayTime = 0.10f;           // 0-1，0=日出
@@ -172,6 +195,7 @@ public:
     void updateFurnaces(float dt);
     void updateSpawners(float dt);
     void updateMobSpawning(float dt);
+    void updateFireballs(float dt);
 
     // ---------- 物品操作 ----------
     int addItem(int id, int count, int dur = -1);   // 返回放不下剩余
@@ -210,6 +234,15 @@ public:
     void useItemOnTarget();
     void dropHeld(bool whole);
     void eatHeld();
+
+    // 传送门
+    bool ignitePortalAt(int x, int y);    // 打火石点燃黑曜石框
+    void travelPortal();                 // 穿越到另一维度
+    void buildNetherPortal(int nearX);   // 在下界建造回程传送门
+    void placePlayerNearPortal(int px, int py); // 把玩家放到门旁
+
+    // 火焰弹（烈焰人/恶魂）
+    void spawnFireballFrom(Mob& m);
 
     // 挖掘状态
     int p_mineX = -1, p_mineY = -1;

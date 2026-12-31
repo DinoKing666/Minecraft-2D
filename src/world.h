@@ -6,6 +6,8 @@
 #include <unordered_map>
 #include "defs.h"
 
+static const int NETHER_AMBIENT = 4;   // 下界环境光等级（无天空光时的基础亮度）
+
 class World {
 public:
     std::vector<uint8_t> id;    // 方块 ID
@@ -21,6 +23,8 @@ public:
     uint32_t seed = 0;
     int spawnX = WORLD_W / 2, spawnY = 100;
     uint32_t genRng = 12345;
+
+    bool netherMode = false;   // 下界维度：无天空光，全域恒定环境光
 
     // 流体活动队列（存 y*W+x）
     std::vector<int> qWater, qLava;
@@ -82,6 +86,7 @@ public:
 
     // ---------- 生成 ----------
     void gen(uint32_t seed_);
+    void genNether(uint32_t seed_);   // 下界生成（netherMode=true，无天空光）
 
     // ---------- 工具 ----------
     int firstSolidBelow(int x, int fromY) const;   // 向下找第一个实心块，返回 y 或 -1

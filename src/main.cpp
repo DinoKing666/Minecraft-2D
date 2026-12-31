@@ -55,7 +55,7 @@ static bool nearCraftingTable(const GameState& g) {
     int px = (int)g.player.x, py = (int)g.player.y;
     for (int y = py - 3; y <= py + 3; y++)
         for (int x = px - 4; x <= px + 4; x++)
-            if (g.world.get(x, y) == B_CRAFT) return true;
+            if (g.curW().get(x, y) == B_CRAFT) return true;
     return false;
 }
 
@@ -69,6 +69,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPar
         case WM_DESTROY:
             PostQuitMessage(0);
             return 0;
+
+        case WM_GETMINMAXINFO: {
+            // 限制窗口最小尺寸（客户区 800x700，保证帮助面板等完整显示）
+            MINMAXINFO* mmi = (MINMAXINFO*)lParam;
+            RECT r = {0, 0, 800, 700};
+            AdjustWindowRectEx(&r, WS_OVERLAPPEDWINDOW, FALSE, 0);
+            mmi->ptMinTrackSize.x = r.right - r.left;
+            mmi->ptMinTrackSize.y = r.bottom - r.top;
+            return 0;
+        }
 
         case WM_SIZE:
             render::resize(LOWORD(lParam), HIWORD(lParam));
@@ -240,14 +250,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     if (!RegisterClassW(&wc)) return 1;
 
     const int WW = 1280, WH = 720;
+    const DWORD WSTYLE = WS_OVERLAPPEDWINDOW;  // 标准边框：标题栏（最小化/最大化/关闭）+ 可缩放边框
     RECT wr = {0, 0, WW, WH};
-    AdjustWindowRect(&wr, WS_POPUP, FALSE);
+    AdjustWindowRectEx(&wr, WSTYLE, FALSE, 0);
     RECT sa = {};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &sa, 0);
     int wx = sa.left + ((sa.right - sa.left) - (wr.right - wr.left)) / 2;
     int wy = sa.top + ((sa.bottom - sa.top) - (wr.bottom - wr.top)) / 2;
 
-    g_hwnd = CreateWindowExW(0, L"MiniWorldClass", L"Mini-World", WS_POPUP,
+    // 标题留空：本机输入法会以内联钩子把进程内窗口标题按错误编码重写，
+    // 任何非空标题（含 ASCII）都会被破坏，空标题是唯一干净的选择
+    g_hwnd = CreateWindowExW(0, L"MiniWorldClass", L"", WSTYLE,
                              wx, wy, wr.right - wr.left, wr.bottom - wr.top,
                              NULL, NULL, hInstance, NULL);
     if (!g_hwnd) return 1;

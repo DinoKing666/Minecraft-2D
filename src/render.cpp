@@ -69,7 +69,7 @@ static std::wstring gameFile(const std::string& rel) {
 }
 
 struct RawTex { std::vector<uint32_t> px; int w = 0, h = 0; }; // 0xAARRGGBB
-// 纹理是否有可见内容（全透明 -> 回退程序化绘制，避免隐形方块/图标）
+// 纹理是否有可见内容（全透明 -> 回退程序化绘制，避免隐形方块/图标：
 static bool texVisible(const RawTex& rt) {
     for (uint32_t v : rt.px)
         if (((v >> 24) & 255) > 8) return true;
@@ -139,7 +139,7 @@ static void strokeR(HDC dc, int x, int y, int w, int h, Color c, int t = 1) {
     fillR(dc, x + w - t, y, t, h, c);
 }
 
-// 实心椭圆：注意本工具链的 wingdi.h 把 Ellipse 改成了非标准 5 参数版本，
+// 实心椭圆：注意本工具链的 wingdi.h 把 Ellipse 改成了非标准 5 参数版本；
 // 因此这里用 Polygon 多边形逼近，避免依赖该 API。
 static void fillEllipse(HDC dc, int x1, int y1, int x2, int y2, Color c) {
     int cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
@@ -270,7 +270,7 @@ static void genBlockTex(int b, uint32_t pix[16][16], bool& has2, uint32_t pix2[1
             for (int y = 0; y < 16; y++)
                 for (int x = 0; x < 16; x++) {
                     uint32_t h = H32(x, y, 9);
-                    if (h % 9 == 0) pix[y][x] = PK(28, 58, 24);       // 洞
+                    if (h % 9 == 0) pix[y][x] = PK(28, 58, 24);       // 深色
                     else {
                         int n = (int)(h % 31) - 15;
                         pix[y][x] = PK(76 + n, 142 + n, 52 + n);
@@ -500,7 +500,7 @@ static void buildTex(Tex& t, const uint32_t pix[16][16], const uint32_t (*pix2Or
                 if (sa > 0 && sa < 255) alpha = true;
                 Color c = applyLight(rgb(PR(src), PG(src), PB(src)), lvl);
                 // 图集为 512x32 横向排布（16 个亮度级各占一列 32px），必须按列写入以匹配
-                // 渲染端 BitBlt(src, lvl*32, 0) 的横向采样；此前按竖直堆叠写入导致采样错位。
+                // 渲染时BitBlt(src, lvl*32, 0) 的横向采样；此前按竖直堆叠写入导致采样错位。
                 strip[py * 512 + lvl * 32 + px] = PK(c.r, c.g, c.b) | ((uint32_t)(sa ? sa : 255) << 24);
             }
     }
@@ -524,7 +524,7 @@ static void buildTex(Tex& t, const uint32_t pix[16][16], const uint32_t (*pix2Or
     }
 }
 
-// ---------- 物品图标（16x16 逻辑 -> 32x32） ----------
+// ---------- 物品图标： 6x16 逻辑 -> 32x32）----------
 static void iconFromPixels(HBITMAP& bmp, HDC& dc, const uint32_t pix[16][16]) {
     static uint32_t big[32 * 32];
     for (int py = 0; py < 32; py++)
@@ -697,7 +697,11 @@ void render::init(HWND hwnd, int w, int h) {
             "torch", "tnt", "craft", "furnace", "glass",
             "brick", "mossy", "chest",
             "snow", "ice", "cactus", "spawner",
-            "flower_r", "flower_y", "gravel"
+            "flower_r", "flower_y", "gravel",
+            // ---- 下界 ----
+            "netherrack", "nether_bricks", "glowstone", "soul_sand", "magma",
+            "nether_quartz_ore", "nether_gold_ore", "obsidian", "quartz_block",
+            "nether_portal", "nether_wart"
         };
         if (kBlockTex[b]) {
             RawTex rt;
@@ -728,7 +732,9 @@ void render::init(HWND hwnd, int w, int h) {
             "w_pick", "w_axe", "w_shovel", "w_sword",
             "s_pick", "s_axe", "s_shovel", "s_sword",
             "i_pick", "i_axe", "i_shovel", "i_sword",
-            "d_pick", "d_axe", "d_shovel", "d_sword"
+            "d_pick", "d_axe", "d_shovel", "d_sword",
+            // ---- 下界物品 ----
+            "quartz", "glowstone_dust", "blaze_rod", "ghast_tear"
         };
         int ti = id - B_COUNT;
         bool loaded = false;
@@ -813,6 +819,32 @@ void render::resize(int w, int h) {
 
 // ================= 天空 =================
 static void drawSky(GameState& g, HDC dc) {
+    // ---- 下界：暗红渐变 + 飘升余烬，无日月星云 ----
+    if (g.dimension == 1) {
+        Color top = rgb(38, 8, 6), hor = rgb(104, 30, 16);
+        if (g_memBits) {
+            for (int y = 0; y < g_bh; y++) {
+                float f = clampf((float)y / g_bh * 1.25f, 0, 1);
+                Color c = mixColor(top, hor, f);
+                uint32_t px = PK(c.r, c.g, c.b);
+                uint32_t* row = g_memBits + (size_t)y * g_bw;
+                for (int x = 0; x < g_bw; x++) row[x] = px;
+            }
+        }
+        // 余烬粒子（缓慢上飘，随相机视差）
+        for (int i = 0; i < 42; i++) {
+            uint32_t h = noise::hash2(i, 13, 777);
+            float rise = 14.0f + (h % 26);
+            float ex = std::fmod((float)(h % 2000) + g.gameTimeSec * (2.0f + (h % 6)) - g.camX * BS * 0.3f, (float)g_bw + 60) - 30;
+            float ey = std::fmod((float)((h >> 8) % 1400) - g.gameTimeSec * rise, (float)g_bh + 60);
+            if (ey < 0) ey += g_bh + 60;
+            ey = g_bh - std::fmod(g_bh - ey, (float)g_bh + 60);
+            int br = 190 + (int)((h >> 4) % 65);
+            fillR(dc, (int)ex, (int)ey, 2, 2, rgb(br, (int)(br * 0.5f), 18));
+        }
+        return;
+    }
+
     float dayF = g.daylight();
     float t = g.dayTime;
 
@@ -922,6 +954,33 @@ static void drawCracks(HDC dc, int px, int py, int bx, int by, float progress) {
     }
 }
 
+// 洞穴/室内空气底色：土壁式纹理——基础色 + 逐格亮度抖动 + 被覆盖阴影
+// （正上方有不透明方块时压暗，如树下/屋檐下）+ 深浅斑点，
+// 避免室内被读成一块平涂的实心方块（例如树下的洞像凭空多了个土块）
+static void fillInteriorBg(HDC dc, int px, int py, int bx, int by,
+                           int packed, float dayF, bool nv, bool covered) {
+    int sky = packed >> 8, blk = packed & 255;
+    int lvl = (int)(sky * dayF);
+    if (blk > lvl) lvl = blk;
+    lvl = clampi(lvl, 0, 15);
+    float s;
+    if (nv) { lvl = 15; s = 1.9f; }              // 夜视：提亮室内，便于视物
+    else s = 0.25f + lvl / 15.0f * 1.15f;
+    if (covered) s *= 0.72f;                     // 上方不透明方块的投影
+    uint32_t h = H32(bx, by, 41);
+    s *= 0.94f + (float)(h % 13) * 0.01f;        // 逐格 ±6% 抖动，打破平涂感
+    Color cc = scaleColor(rgb(52, 40, 30), s);
+    fillR(dc, px, py, BS, BS, cc);
+    Color dk = scaleColor(rgb(52, 40, 30), s * 0.70f);
+    Color lt = scaleColor(rgb(52, 40, 30), s * 1.22f);
+    for (int i = 0; i < 2; i++) {                // 深色斑点（墙质感）
+        uint32_t q = H32(bx, by, 57 + i);
+        fillR(dc, px + (int)(q % (BS - 3)), py + (int)((q >> 7) % (BS - 3)), 3, 3, dk);
+    }
+    uint32_t q2 = H32(bx, by, 91);               // 浅色斑点
+    fillR(dc, px + 2 + (int)(q2 % (BS - 5)), py + 2 + (int)((q2 >> 7) % (BS - 5)), 2, 2, lt);
+}
+
 // ================= 实体精灵 =================
 static void drawMobSprite(HDC dc, const Mob& m, int px, int pyFeet, float dayF) {
     // px: 屏幕中心 x，pyFeet: 脚部 y
@@ -1020,6 +1079,49 @@ static void drawMobSprite(HDC dc, const Mob& m, int px, int pyFeet, float dayF) 
             fillR(dc, px - 3, pyFeet - 43, 6, 2, rgb(90, 60, 40));
             break;
         }
+        case MT_BLAZE: {
+            // 烈焰人：黄核 + 旋转棒条
+            Color core = C(rgb(255, 208, 40)), rod = C(rgb(255, 150, 20));
+            float ph = m.x * 2.6f + m.aiTimer * 3.0f;
+            for (int i = 0; i < 6; i++) {
+                float a = ph + i * 1.0472f;
+                int rx = px + (int)(std::cos(a) * 11.0f);
+                int ry = pyFeet - 17 + (int)(std::sin(a) * 8.0f);
+                fillR(dc, rx - 2, ry - 2, 4, 4, rod);
+            }
+            fillEllipse(dc, px - 7, pyFeet - 24, px + 7, pyFeet - 10, core);
+            fillR(dc, px - 3, pyFeet - 19, 2, 3, rgb(60, 40, 8));   // 眼
+            fillR(dc, px + 1, pyFeet - 19, 2, 3, rgb(60, 40, 8));
+            break;
+        }
+        case MT_MAGMA_CUBE: {
+            // 岩浆怪：岩浆壳 + 内部 glow，仿史莱姆挤压
+            float sq = clampf(1.0f + m.vy * 0.02f, 0.75f, 1.25f);
+            int w = 16, h = std::max(5, (int)(12 * sq));
+            Color shell = C(rgb(122, 42, 12)), glow = C(rgb(255, 140, 30));
+            fillR(dc, px - w / 2, pyFeet - h, w, h, shell);
+            fillR(dc, px - w / 2 + 3, pyFeet - h + 3, w - 6, std::max(2, h - 6), glow);
+            fillR(dc, px - w / 2 + 5, pyFeet - h + 5, w - 10, std::max(1, h - 10), shell);
+            fillR(dc, px - 3, pyFeet - h + 4, 2, 2, rgb(255, 224, 110)); // 眼
+            fillR(dc, px + 1, pyFeet - h + 4, 2, 2, rgb(255, 224, 110));
+            break;
+        }
+        case MT_GHAST: {
+            // 恶魂：白身 + 触手 + 眼，上下浮动
+            Color white = C(rgb(242, 242, 242));
+            float bob = std::sin(m.y * 1.3f) * 4.0f;
+            int gy = pyFeet - 34 + (int)bob;
+            fillR(dc, px - 12, gy, 24, 20, white);
+            for (int i = 0; i < 4; i++) {  // 触手
+                int tx = px - 10 + i * 6;
+                float tw = std::sin(m.x * 2.0f + i * 1.7f) * 2.5f;
+                fillR(dc, tx, gy + 20, 3, 8 + (int)tw, white);
+            }
+            fillR(dc, px - 7, gy + 6, 4, 4, rgb(70, 46, 46));   // 眼
+            fillR(dc, px + 3, gy + 6, 4, 4, rgb(70, 46, 46));
+            fillR(dc, px - 3, gy + 13, 6, 3, rgb(70, 46, 46));  // 嘴
+            break;
+        }
         default: break;
     }
     (void)dayF;
@@ -1050,7 +1152,7 @@ static void drawPlayerSprite(HDC dc, const GameState& g, int px, int pyFeet) {
     // 眼睛
     fillR(dc, px - 3 + (fd > 0 ? 2 : 0), pyFeet - 36, 2, 3, rgb(40, 40, 60));
     fillR(dc, px + 2 + (fd > 0 ? 2 : 0), pyFeet - 36, 2, 3, rgb(40, 40, 60));
-    // 前臂（挥手/挖掘动画）
+    // 前臂（挥手挖掘动画）
     int armY = pyFeet - 27 + (int)(swing * -6);
     fillR(dc, px + (fd > 0 ? 6 : -11), armY, 5, 11, shirt);
     // 手持物品
@@ -1186,6 +1288,11 @@ static void drawHUD(GameState& g, HDC dc, int w, int h, float fps) {
         textShadow(dc, 0, 76, w, g.message, rgb(255, 250, 220), g_fontMed);
     }
 
+    // 维度指示（下界）：顶部居中
+    if (g.dimension == 1) {
+        textShadow(dc, 0, 12, w, "下 界", rgb(255, 116, 72), g_fontMed);
+    }
+
     // 夜视指示（作弊）：右上角常亮提示
     if (g.nightVision) {
         textShadow(dc, w - 130, 10, 120, "夜视 [N]", rgb(150, 215, 255), g_fontMed);
@@ -1208,11 +1315,13 @@ static void drawHUD(GameState& g, HDC dc, int w, int h, float fps) {
         int hours = (int)((6.0f + g.dayTime * 24.0f));
         int mins = (int)((g.dayTime * 24.0f * 60.0f)) % 60;
         hours %= 24;
-        snprintf(buf, sizeof(buf), "第%d天  %02d:%02d", g.dayCount, hours, mins);
+        snprintf(buf, sizeof(buf), "第%d天 %02d:%02d", g.dayCount, hours, mins);
         line(buf);
         snprintf(buf, sizeof(buf), "实体: 掉落%d 生物%d 粒子%d", (int)g.drops.size(), (int)g.mobs.size(), (int)g.particles.size());
         line(buf);
-        snprintf(buf, sizeof(buf), "流体队列: %d/%d", (int)(g.world.qWater.size() - g.world.qWaterHead), (int)g.world.qLava.size());
+        snprintf(buf, sizeof(buf), "流体队列: %d/%d", (int)(g.curW().qWater.size() - g.curW().qWaterHead), (int)g.curW().qLava.size());
+        line(buf);
+        snprintf(buf, sizeof(buf), "维度: %s", g.dimension == 1 ? "下界" : "主世界");
         line(buf);
         snprintf(buf, sizeof(buf), "种子: %u  方块: (%d,%d)", g.seed, (int)p.x, (int)p.y);
         line(buf);
@@ -1323,17 +1432,18 @@ static void drawCraft3Panel(GameState& g, HDC dc, int w, int h) {
 }
 
 static void drawFurnacePanel(GameState& g, HDC dc, int w, int h) {
-    int pw = 280, ph = 210;
+    int pw = 380, ph = 352;
     int px = (w - pw) / 2, py = (h - ph) / 2;
     Rect panel{px, py, pw, ph};
     drawPanelBg(dc, panel, "熔炉");
     if (g.openFurnace < 0 || g.openFurnace >= (int)g.furnaces.size()) return;
     const FurnaceRec& fr = g.furnaces[g.openFurnace];
 
-    int slotS = 34;
-    Rect inR{px + 60, py + 44, slotS, slotS};
-    Rect fuelR{px + 60, py + 128, slotS, slotS};
-    Rect outR{px + 190, py + 86, slotS + 8, slotS + 8};
+    // ---- 熔炉区：输入（上） 燃料（下） 输出（右）---
+    int slotS = 34, gap = 2;
+    Rect inR{px + 105, py + 52, 36, 36};
+    Rect fuelR{px + 105, py + 120, 36, 36};
+    Rect outR{px + 229, py + 84, 46, 46};
     drawSlot(dc, inR, fr.in);
     drawSlot(dc, fuelR, fr.fuel);
     drawSlot(dc, outR, fr.out, !fr.out.empty());
@@ -1341,35 +1451,63 @@ static void drawFurnacePanel(GameState& g, HDC dc, int w, int h) {
     g_slotRects.push_back({Container::F_FUEL, 0, fuelR});
     g_slotRects.push_back({Container::F_OUT, 0, outR});
 
-    // 火焰（剩余燃烧时间）
+    // 火焰（剩余燃料，从燃料格上方升起）
     float burnF = (fr.burnTotal > 0) ? clampf(fr.burnLeft / fr.burnTotal, 0, 1) : 0;
-    int flameH = (int)(burnF * 34);
-    fillR(dc, px + 70, py + 118 - flameH, 14, flameH, rgb(255, 140, 30));
-    if (flameH > 6) fillR(dc, px + 73, py + 118 - flameH, 8, flameH / 2, rgb(255, 220, 90));
+    int flameH = (int)(burnF * 26);
+    if (flameH > 0) {
+        fillR(dc, px + 115, py + 118 - flameH, 16, flameH, rgb(255, 140, 30));
+        if (flameH > 8) fillR(dc, px + 118, py + 118 - flameH, 10, flameH / 2, rgb(255, 220, 90));
+    }
 
-    // 进度箭头
-    int cookW = (int)(fr.cook * 56);
-    fillR(dc, px + 112, py + 96, 56, 8, rgb(70, 70, 80));
-    fillR(dc, px + 112, py + 96, cookW, 8, rgb(240, 240, 245));
-    text(dc, px + 108, py + 78, 64, "烧炼中", rgb(160, 160, 170), g_fontTiny);
+    // 烧炼进度箭头 + 状怶
+    int cookW = (int)(fr.cook * 52);
+    fillR(dc, px + 161, py + 99, 52, 8, rgb(70, 70, 80));
+    fillR(dc, px + 161, py + 99, cookW, 8, rgb(240, 240, 245));
+    text(dc, px + 161, py + 76, 52, fr.burnLeft > 0 ? "燃烧中" : "未点燃",
+         rgb(160, 160, 170), g_fontTiny);
+
+    // ---- 玩家背包（36 格，9x4，含快捷栏）----
+    int gx = px + (pw - (9 * slotS + 8 * gap)) / 2, gy = py + 176;
+    for (int i = 0; i < 36; i++) {
+        int col = i % 9, row = i / 9;
+        Rect r{gx + col * (slotS + gap), gy + row * (slotS + gap), slotS, slotS};
+        drawSlot(dc, r, g.inv[i]);
+        g_slotRects.push_back({Container::INV, i, r});
+    }
+
+    text(dc, px, py + ph - 24, pw, "左键拿起/放下 · 右键分一半 · ESC 关闭", rgb(150, 150, 160), g_fontSmall);
 }
 
 static void drawChestPanel(GameState& g, HDC dc, int w, int h) {
-    int pw = 356, ph = 176;
+    int pw = 380, ph = 368;
     int px = (w - pw) / 2, py = (h - ph) / 2;
     Rect panel{px, py, pw, ph};
     drawPanelBg(dc, panel, "箱子");
 
-    auto it = g.world.chests.find((uint32_t)g.chestKey);
     int slotS = 34, gap = 2;
-    int gx = px + 16, gy = py + 44;
+    int gx = px + (pw - (9 * slotS + 8 * gap)) / 2;
+
+    // ---- 箱子 27 格（9x3）---
+    auto it = g.curW().chests.find((uint32_t)g.chestKey);
+    int gy = py + 50;
     for (int i = 0; i < 27; i++) {
         Rect r{gx + (i % 9) * (slotS + gap), gy + (i / 9) * (slotS + gap), slotS, slotS};
         Slot s;
-        if (it != g.world.chests.end() && i < (int)it->second.size()) s = it->second[i];
+        if (it != g.curW().chests.end() && i < (int)it->second.size()) s = it->second[i];
         drawSlot(dc, r, s);
         g_slotRects.push_back({Container::CHEST_SLOT, i, r});
     }
+
+    // ---- 玩家背包（36 格，9x4，含快捷栏）----
+    int gy2 = py + 180;
+    for (int i = 0; i < 36; i++) {
+        int col = i % 9, row = i / 9;
+        Rect r{gx + col * (slotS + gap), gy2 + row * (slotS + gap), slotS, slotS};
+        drawSlot(dc, r, g.inv[i]);
+        g_slotRects.push_back({Container::INV, i, r});
+    }
+
+    text(dc, px, py + ph - 24, pw, "左键拿起/放下 · 右键分一半 · ESC 关闭", rgb(150, 150, 160), g_fontSmall);
 }
 
 // ================= 菜单 =================
@@ -1391,13 +1529,13 @@ static void drawMenuScreen(GameState& g, HDC dc, int w, int h) {
     for (int y = 0; y < h; y += 3)
         fillR(dc, 0, y, w, 1, rgb(10, 12, 24));
 
-    textShadow(dc, 0, h / 5 - 30, w, "方 块 世 界", rgb(255, 250, 230), g_fontTitle);
+    textShadow(dc, 0, h / 5 - 30, w, "方块世界", rgb(255, 250, 230), g_fontTitle);
     textShadow(dc, 0, h / 5 + 40, w, "MiniWorld · 离线像素沙盒 v1.0", rgb(190, 200, 220), g_fontMed);
 
     int bw = 280, bh = 46, bx = (w - bw) / 2;
     int by = h / 2 + 10;
-    drawButton(dc, bx, by, bw, bh, "新 的 世 界", "menu_new");
-    drawButton(dc, bx, by + 60, bw, bh, "读 取 世 界", "menu_load");
+    drawButton(dc, bx, by, bw, bh, "新的世界", "menu_new");
+    drawButton(dc, bx, by + 60, bw, bh, "读取世界", "menu_load");
     drawButton(dc, bx, by + 120, bw, bh, "操作帮助", "menu_help");
     drawButton(dc, bx, by + 180, bw, bh, "退 出 游 戏", "menu_quit", rgb(92, 72, 72));
 
@@ -1408,7 +1546,7 @@ static void drawMenuScreen(GameState& g, HDC dc, int w, int h) {
     fillR(dc, seedBox.x, seedBox.y, seedBox.w, seedBox.h, rgb(24, 26, 34));
     strokeR(dc, seedBox.x, seedBox.y, seedBox.w, seedBox.h,
             g_seedFocus ? rgb(240, 220, 120) : rgb(90, 96, 110), 2);
-    std::string seedText = g.seedInput.empty() ? "（留空=随机）" : g.seedInput;
+    std::string seedText = g.seedInput.empty() ? "（留空则随机）" : g.seedInput;
     Color seedC = g.seedInput.empty() ? rgb(120, 126, 140) : rgb(230, 234, 244);
     text(dc, seedBox.x + 8, seedBox.y + 6, seedBox.w - 16, seedText, seedC, g_fontSmall, DT_LEFT);
     if (g_seedFocus && ((int)(g.gameTimeSec * 2) % 2 == 0))
@@ -1420,7 +1558,7 @@ static void drawMenuScreen(GameState& g, HDC dc, int w, int h) {
 }
 
 static void drawHelpPanel(GameState& g, HDC dc, int w, int h) {
-    int pw = 640, ph = 560;
+    int pw = 640, ph = 668;
     int px = (w - pw) / 2, py = (h - ph) / 2;
     fillR(dc, px - 4, py - 4, pw + 8, ph + 8, rgb(12, 12, 16));
     fillR(dc, px, py, pw, ph, rgb(30, 32, 40));
@@ -1428,36 +1566,39 @@ static void drawHelpPanel(GameState& g, HDC dc, int w, int h) {
     textShadow(dc, px, py + 12, pw, "操作帮助", rgb(250, 250, 250), g_fontBig);
 
     const char* lines[] = {
-        "移动：A / D 或 ← / →        跳跃：空格        疾跑：Ctrl        潜行：Shift",
+        "移动：A / D 左右移动       跳跃：空格        疾跑：Ctrl        潜行：Shift",
         "挖掘方块：按住鼠标左键        攻击生物：鼠标左键        放置 / 使用：鼠标右键",
-        "切换快捷栏：数字键 1-9 或 滚轮        丢弃物品：Q（Ctrl+Q 丢弃整组）",
+        "切换快捷栏：数字键 1-9 或滚轮        丢弃物品：Q（Ctrl+Q 丢弃整组）",
         "背包：E        合成：靠近工作台按 C 或右键工作台        熔炉 / 箱子：右键打开",
         "火把 / 食物等：选中后右键使用        打火石：右键点燃 TNT",
-        "创造模式：K 切换（无限方块、 instant 破坏、飞行）",
+        "创造模式：K 切换（无限方块、instant 破坏、飞行）",
         "作弊·夜视：N 切换（黑暗处强制照亮，便于洞穴视物）",
         "飞行（创造模式）：双击空格开启，空格上升 / Shift 下降",
         "调试信息：F3        快速保存：F2        暂停菜单：ESC        本帮助：F1",
         "",
         "生存要点：白天收集木头 → 工作台 → 工具；下矿小心僵尸和苦力怕；",
-        "苦力怕靠近会嘶嘶作响然后爆炸，TNT 可以连锁引爆；",
+        "苦力怕靠近会嘶嘶作响然后爆炸，TNT 可以连锁引爆）",
         "钻石在深处（Y 高处），找到地牢有宝箱和刷怪笼；村民会送你小礼物。",
+        "",
+        "下界：用打火石点燃黑曜石框（内空至少 2x3）开启传送门；点燃后两侧自动开门，走入即可穿越。",
+        "下界没有昼夜、光线恒定；留意岩浆与烈焰人/恶魂的火球，荧石可照明。",
     };
     int y = py + 64;
     for (const char* l : lines) {
         textLeftShadow(dc, px + 28, y, l, rgb(214, 220, 232), g_fontSmall);
         y += 34;
     }
-    drawButton(dc, px + pw / 2 - 70, py + ph - 56, 140, 40, "关 闭", "help_close");
+    drawButton(dc, px + pw / 2 - 70, py + ph - 56, 140, 40, "关闭", "help_close");
 }
 
 static void drawPausePanel(GameState& g, HDC dc, int w, int h) {
     fillR(dc, 0, 0, w, h, rgb(8, 9, 14));
-    textShadow(dc, 0, h / 4, w, "游 戏 暂 停", rgb(245, 245, 250), g_fontTitle);
+    textShadow(dc, 0, h / 4, w, "游戏暂停", rgb(245, 245, 250), g_fontTitle);
     int bw = 300, bh = 46, bx = (w - bw) / 2;
     int by = h / 2 - 40;
-    drawButton(dc, bx, by, bw, bh, "继 续 游 戏", "pause_resume");
-    drawButton(dc, bx, by + 58, bw, bh, "保 存 世 界", "pause_save");
-    drawButton(dc, bx, by + 116, bw, bh, "读 取 世 界", "pause_load");
+    drawButton(dc, bx, by, bw, bh, "继续游戏", "pause_resume");
+    drawButton(dc, bx, by + 58, bw, bh, "保存世界", "pause_save");
+    drawButton(dc, bx, by + 116, bw, bh, "读取世界", "pause_load");
     std::string cre = g.player.creative ? "切换为生存模式" : "切换为创造模式";
     drawButton(dc, bx, by + 174, bw, bh, cre.c_str(), "pause_creative");
     drawButton(dc, bx, by + 232, bw, bh, "操作帮助", "pause_help");
@@ -1480,21 +1621,21 @@ static void drawSlotListPanel(GameState& g, HDC dc, int w, int h, bool forLoad) 
                    (forLoad ? "load_slot:" : "save_slot:") + std::to_string(i), base);
         y += 54;
     }
-    drawButton(dc, px + pw / 2 - 70, py + ph - 54, 140, 40, "返 回", forLoad ? "load_back" : "save_back");
+    drawButton(dc, px + pw / 2 - 70, py + ph - 54, 140, 40, "返回", forLoad ? "load_back" : "save_back");
 }
 
 static void drawDeathScreen(GameState& g, HDC dc, int w, int h) {
     fillR(dc, 0, 0, w, h, rgb(30, 6, 8));
-    textShadow(dc, 0, h / 3, w, "你 死 了 ！", rgb(240, 60, 50), g_fontTitle);
+    textShadow(dc, 0, h / 3, w, "你死了！", rgb(240, 60, 50), g_fontTitle);
     if (!g.message.empty())
         textShadow(dc, 0, h / 3 + 80, w, g.message, rgb(230, 200, 190), g_fontMed);
     char buf[128];
-    snprintf(buf, sizeof(buf), "存活了 %d 天 · 击杀了 %d 只生物", g.dayCount, g.player.kills);
+    snprintf(buf, sizeof(buf), "存活了%d 天· 击杀了%d 只生物", g.dayCount, g.player.kills);
     textShadow(dc, 0, h / 3 + 120, w, buf, rgb(200, 180, 170), g_fontMed);
-    drawButton(dc, w / 2 - 120, h / 2 + 90, 240, 50, "重 生", "death_respawn");
+    drawButton(dc, w / 2 - 120, h / 2 + 90, 240, 50, "重生", "death_respawn");
 }
 
-// ================= 主绘制 =================
+// ================= 主绘制=================
 void render::draw(GameState& g, float fps) {
     G = &g;
     g.screenW = g_bw;
@@ -1547,22 +1688,29 @@ void render::draw(GameState& g, float fps) {
 
     for (int y = y0; y <= y1; y++) {
         for (int x = x0; x <= x1; x++) {
-            int b = g.world.get(x, y);
+            int b = g.curW().get(x, y);
             int px = x * BS - camXpx, py = y * BS - camYpx;
 
             if (b == B_AIR) {
-                if (!g.world.skyExposed(x, y)) {
-                    int blk = g.world.blkAt(x, y);
+                if (g.dimension == 1) {
+                    // 下界空气：暗红底色，亮度取 max(方块光, 下界环境光)
+                    int blk = g.curW().blkAt(x, y);
                     Color cc = g.nightVision
-                        ? scaleColor(rgb(28, 30, 42), 2.0f) // 夜视：提亮洞穴空气，便于视物
-                        : scaleColor(rgb(28, 30, 42), 0.55f + blk / 15.0f * 0.7f);
+                        ? scaleColor(rgb(58, 18, 14), 2.0f)
+                        : scaleColor(rgb(58, 18, 14), 0.55f + std::max(blk, NETHER_AMBIENT) / 15.0f * 0.7f);
                     fillR(dc, px, py, BS, BS, cc);
+                } else if (!g.curW().skyExposed(x, y)) {
+                    // 洞穴/室内底色：土壁式纹理（光照感知 + 覆盖阴影 + 斑点），
+                    // 旧实现只看方块光，白天地表洞口内部会呈纯黑，像挖坏的颜色
+                    bool covered = y > 0 && g_blocks[g.curW().get(x, y - 1)].opaque;
+                    fillInteriorBg(dc, px, py, x, y, g.curW().lightAtForRender(x, y),
+                                   dayF, g.nightVision, covered);
                 }
                 continue;
             }
 
             if (g_blocks[b].opaque) {
-                int packed = g.world.lightAtForRender(x, y);
+                int packed = g.curW().lightAtForRender(x, y);
                 int sky = packed >> 8, blk = packed & 255;
                 int lvl = (int)(sky * dayF);
                 if (blk > lvl) lvl = blk;
@@ -1570,13 +1718,13 @@ void render::draw(GameState& g, float fps) {
                 if (g.nightVision) lvl = 15; // 夜视：强制满亮度
                 Tex* t = &g_blockTex[b];
                 HDC src = t->dc;
-                if (b == B_FURNACE && (g.world.getMeta(x, y) & 1) && t->dc2) src = t->dc2;
+                if (b == B_FURNACE && (g.curW().getMeta(x, y) & 1) && t->dc2) src = t->dc2;
                 if (t->hasAlpha)
                     blendRect(dc, px, py, BS, BS, src, lvl * BS, 0, BS, BS);
                 else
                     BitBlt(dc, px, py, BS, BS, src, lvl * BS, 0, SRCCOPY);
             } else if (b == B_WATER || b == B_LAVA) {
-                int packed = g.world.lightAtForRender(x, y);
+                int packed = g.curW().lightAtForRender(x, y);
                 int sky = packed >> 8, blk = packed & 255;
                 int lvl = (int)(sky * dayF);
                 if (blk > lvl) lvl = blk;
@@ -1589,15 +1737,19 @@ void render::draw(GameState& g, float fps) {
                 else
                     BitBlt(dc, px, py, BS, BS, src, lvl * BS, 0, SRCCOPY);
             } else {
-                // 非不透明：火把/花/玻璃/仙人掌?（仙人掌不透明）
-                if (!g.world.skyExposed(x, y)) {
-                    int blk = g.world.blkAt(x, y);
+                // 非不透明：火把/玻璃/仙人掌（仙人掌不透明）
+                if (g.dimension == 1) {
+                    int blk = g.curW().blkAt(x, y);
                     Color cc = g.nightVision
-                        ? scaleColor(rgb(28, 30, 42), 2.0f) // 夜视：提亮洞穴空气，便于视物
-                        : scaleColor(rgb(28, 30, 42), 0.55f + blk / 15.0f * 0.7f);
+                        ? scaleColor(rgb(58, 18, 14), 2.0f)
+                        : scaleColor(rgb(58, 18, 14), 0.55f + std::max(blk, NETHER_AMBIENT) / 15.0f * 0.7f);
                     fillR(dc, px, py, BS, BS, cc);
+                } else if (!g.curW().skyExposed(x, y)) {
+                    bool covered = y > 0 && g_blocks[g.curW().get(x, y - 1)].opaque;
+                    fillInteriorBg(dc, px, py, x, y, g.curW().lightAtForRender(x, y),
+                                   dayF, g.nightVision, covered);
                 }
-                int packedN = g.world.lightAtForRender(x, y);
+                int packedN = g.curW().lightAtForRender(x, y);
                 int lvlN = clampi((int)((packedN >> 8) * dayF), 0, 15);
                 if ((packedN & 255) > lvlN) lvlN = packedN & 255;
                 if (g.nightVision) lvlN = 15; // 夜视
@@ -1623,12 +1775,12 @@ void render::draw(GameState& g, float fps) {
         }
     }
 
-    // ---------- 挖掘裂纹与选中框 ----------
+    // ---------- 挖掘裂纹与选中框----------
     {
         int bx, by;
         if (g.targetBlockAt(bx, by)) {
             int px = bx * BS - camXpx, py = by * BS - camYpx;
-            int b = g.world.get(bx, by);
+            int b = g.curW().get(bx, by);
             if (g_blocks[b].hardness >= 0) {
                 if (bx == g.p_mineX && by == g.p_mineY && g.p_mineProgress > 0)
                     drawCracks(dc, px, py, bx, by, g.p_mineProgress);
@@ -1637,7 +1789,7 @@ void render::draw(GameState& g, float fps) {
         }
     }
 
-    // ---------- 掉落物 ----------
+    // ---------- 掉落物----------
     for (const auto& d : g.drops) {
         if (!d.active) continue;
         int px = (int)(d.x * BS) - camXpx;
@@ -1650,7 +1802,7 @@ void render::draw(GameState& g, float fps) {
         if (!f.active) continue;
         int px = (int)f.x * BS - camXpx;
         int py = (int)f.y * BS - camYpx;
-        int packed = g.world.lightAtForRender((int)f.x, (int)f.y);
+        int packed = g.curW().lightAtForRender((int)f.x, (int)f.y);
         int lvl = clampi((int)((packed >> 8) * dayF), 0, 15);
         BitBlt(dc, px, py, BS, BS, g_blockTex[f.blockId].dc, lvl * BS, 0, SRCCOPY);
     }
@@ -1675,6 +1827,18 @@ void render::draw(GameState& g, float fps) {
         int py = (int)(m.y * BS) - camYpx;
         if (px < -80 || px > w + 80 || py < -120 || py > h + 120) continue;
         drawMobSprite(dc, m, px, py, dayF);
+    }
+
+    // ---------- 火焰弹（烈焰人/恶魂） ----------
+    for (const auto& fb : g.fireballs) {
+        if (!fb.active) continue;
+        int px = (int)(fb.x * BS) - camXpx;
+        int py = (int)(fb.y * BS) - camYpx;
+        if (px < -40 || px > w + 40 || py < -40 || py > h + 40) continue;
+        int r = (fb.size == 1) ? 7 : 4;   // 恶魂大 / 烈焰人小
+        int pulse = (int)(std::sin(fb.age * 18.0f) * 1.5f);
+        fillEllipse(dc, px - r - pulse, py - r - pulse, px + r + pulse, py + r + pulse, rgb(255, 110, 18));
+        fillEllipse(dc, px - r / 2, py - r / 2, px + r / 2, py + r / 2, rgb(255, 224, 90));
     }
 
     // ---------- 玩家 ----------

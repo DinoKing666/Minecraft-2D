@@ -38,6 +38,18 @@ BlockDef g_blocks[B_COUNT] = {
     /*B_FLOWER_R*/    {"花",       0.05f,TC_NONE,     0, B_FLOWER_R,   1, 0, false, false, false, false, true,  rgb(222,64,60)},
     /*B_FLOWER_Y*/    {"蒲公英",   0.05f,TC_NONE,     0, B_FLOWER_Y,   1, 0, false, false, false, false, true,  rgb(240,220,70)},
     /*B_GRAVEL*/      {"沙砾",     0.7f, TC_SHOVEL,   0, B_GRAVEL,     1, 0, true,  true,  false, true,  false, rgb(132,122,112)},
+    // ---- 下界 ----
+    /*B_NETHERRACK*/  {"下界岩",   0.4f, TC_PICKAXE,  0, B_NETHERRACK, 1, 0, true,  true,  false, false, false, rgb(126,58,52)},
+    /*B_NETHER_BRICKS*/{"下界砖块",2.0f, TC_PICKAXE,  1, B_NETHER_BRICKS,1,0, true,  true,  false, false, false, rgb(74,36,40)},
+    /*B_GLOWSTONE*/   {"荧石",     0.3f, TC_PICKAXE,  0, I_GLOWSTONE_DUST,2,15, true, true,  false, false, false, rgb(250,200,90)},
+    /*B_SOUL_SAND*/   {"灵魂沙",   0.5f, TC_SHOVEL,   0, B_SOUL_SAND,   1, 0, true,  true,  false, false, false, rgb(100,80,62)},
+    /*B_MAGMA*/       {"岩浆块",   0.5f, TC_PICKAXE,  0, B_MAGMA,       1, 0, true,  true,  false, false, false, rgb(196,96,32)},
+    /*B_NETHER_QUARTZ_ORE*/{"下界石英矿石",3.0f, TC_PICKAXE, 1, I_QUARTZ, 1, 0, true, true, false, false, false, rgb(190,150,140)},
+    /*B_NETHER_GOLD_ORE*/{"下界金矿石",   3.0f, TC_PICKAXE,  1, B_NETHER_GOLD_ORE, 1, 0, true, true, false, false, false, rgb(190,150,80)},
+    /*B_OBSIDIAN*/    {"黑曜石",   9.0f, TC_PICKAXE,  3, B_OBSIDIAN,    1, 0, true,  true,  false, false, false, rgb(36,26,54)},
+    /*B_QUARTZ_BLOCK*/{"石英块",   1.2f, TC_PICKAXE,  1, B_QUARTZ_BLOCK,1, 0, true,  true,  false, false, false, rgb(228,214,204)},
+    /*B_NETHER_PORTAL*/{"传送门", -1.0f, TC_NONE,     0, -1,            0, 10, false, false, false, false, false, rgb(140,60,220)},
+    /*B_NETHER_WART*/ {"下界疣",   0.05f,TC_NONE,     0, B_NETHER_WART, 1, 0, false, false, false, false, true,  rgb(178,44,52)},
 };
 
 // ================= 物品表 =================
@@ -68,6 +80,11 @@ static void initItemTables() {
     it[I_RAW_BEEF]      = {"生牛肉",   64, TT_NONE, TIER_HAND, 0, 0,    3, false, -1, rgb(228,124,124)};
     it[I_COOKED_BEEF]   = {"牛排",     64, TT_NONE, TIER_HAND, 0, 0,    8, false, -1, rgb(164,92,52)};
     it[I_ROTTEN_FLESH]  = {"腐肉",     64, TT_NONE, TIER_HAND, 0, 0,    2, false, -1, rgb(134,124,64)};
+    // 下界物品
+    it[I_QUARTZ]        = {"下界石英",   64, TT_NONE, TIER_HAND, 0, 0,    0, false, -1, rgb(230,220,210)};
+    it[I_GLOWSTONE_DUST]= {"荧石粉",     64, TT_NONE, TIER_HAND, 0, 0,    0, false, -1, rgb(250,210,100)};
+    it[I_BLAZE_ROD]     = {"烈焰棒",     64, TT_NONE, TIER_HAND, 0, 0,    0, false, -1, rgb(250,180,60)};
+    it[I_GHAST_TEAR]    = {"恶魂之泪",   64, TT_NONE, TIER_HAND, 0, 0,    0, false, -1, rgb(236,196,224)};
 
     // 工具：木/石/铁/钻石
     const char* matName[4] = {"木", "石", "铁", "钻石"};
@@ -174,6 +191,9 @@ void initRecipes() {
     g_recipes.push_back(shapeless("TNT", B_TNT, 1, I_GUNPOWDER, 5, B_SAND, 4));
     g_recipes.push_back(shapeless("打火石", I_FLINT_STEEL, 1, I_IRON_INGOT, 1, I_FLINT, 1));
     g_recipes.push_back(shaped("红砖块", B_BRICK, 4, "AA", "AA", "   ", 'A', B_BRICK));
+    // 下界
+    g_recipes.push_back(shapeless("荧石", B_GLOWSTONE, 1, I_GLOWSTONE_DUST, 4));
+    g_recipes.push_back(shapeless("石英块", B_QUARTZ_BLOCK, 1, I_QUARTZ, 4));
 
     // 工具（4 种材质）
     const int mats[4] = {B_PLANKS, B_COBBLE, I_IRON_INGOT, I_DIAMOND};
@@ -280,6 +300,7 @@ std::vector<SmeltEntry> g_smelting = {
     {B_SAND, B_GLASS},
     {B_COBBLE, B_STONE},
     {I_RAW_BEEF, I_COOKED_BEEF},
+    {B_NETHER_GOLD_ORE, I_GOLD_INGOT},
 };
 
 int smeltOutput(int inputId) {
@@ -337,4 +358,7 @@ MobDef g_mobs[MT_COUNT] = {
     /*PIG*/        {"猪",      10, 0, 1.2f, false, false, I_RAW_BEEF,     1, 3, 0.9f, 0.8f},
     /*COW*/        {"牛",      10, 0, 1.1f, false, false, I_RAW_BEEF,     1, 3, 1.0f, 1.2f},
     /*VILLAGER*/   {"村民",     20, 0, 1.0f, false, false, -1,             0, 0, 0.6f, 1.8f},
+    /*BLAZE*/      {"烈焰人",   20, 4, 1.6f, true,  false, I_BLAZE_ROD,    1, 2, 0.7f, 1.3f},
+    /*MAGMA_CUBE*/ {"岩浆怪",   16, 3, 1.5f, true,  false, -1,             0, 0, 0.9f, 0.9f},
+    /*GHAST*/      {"恶魂",     10, 0, 1.0f, true,  false, I_GHAST_TEAR,   0, 1, 1.3f, 1.5f},
 };
